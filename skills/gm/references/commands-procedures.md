@@ -23,13 +23,17 @@ python3 -B "<plugin-root>/scripts/gm.py" scripts/oracle.py chaos adjust --campai
 - `/gm graph sync` runs `scripts/gm_graph.py extract --campaign "NAME" --deterministic --apply` locally, including offline. To use Hydrogen or an explicitly configured `AGY_GM_EXTRACT_CMD`, replace `--deterministic` with `--llm`.
 - To show relationships, run `scripts/gm_graph.py list --campaign "NAME" --mermaid`. Put its stdout in a fenced Mermaid block in an AGY Markdown Artifact. To reopen it next session, also keep that Markdown under the resolved campaign's `assets/` directory. Preserve Unicode labels.
 - `/gm npc NAME` uses that NPC's entry in `npcs-full.md`. For a rename use `scripts/npc_rename.py --help` and its preview before applying the change.
-- `/gm registry` uses `scripts/name_registry.py` with `check`, `add`, `retire`, `rebuild`, `lookup`, `list` or `clashes`. Check full names before creating an NPC or PC. Register a spoken name with `--alias "小林"` on `add` or compare it with `check`. For unsegmented names, use the table's actual form of address. Show full-name and spoken-name clashes separately.
+- `/gm registry` uses `scripts/name_registry.py` with `check`, `add`, `sync`, `retire`, `rebuild`, `lookup`, `list` or `clashes`. Check full names before creating an NPC or PC. Register a spoken name with `--alias "小林"` on `add` or compare it with `check`. For unsegmented names, use the table's actual form of address. Show full-name and spoken-name clashes separately.
 
 ## Characters, combat and rest
 
-Use `scripts/character.md` and the chosen system for `/gm character new|sheet|import`, `/gm characters` and `/gm level up`. Offer descriptive or step-by-step creation. Save the campaign sheet in the resolved campaign's `characters/`. The shared roster comes from `scripts/paths.py characters-dir`.
+Use `scripts/character.md` and the chosen system for `/gm character new|sheet|import`, `/gm characters` and `/gm level up`. Offer descriptive or step-by-step creation. Save the campaign sheet in the resolved campaign's `characters/`. After creation, import, or a sheet update, run the following command. It reads character names from the sheets and updates both the campaign registry and shared roster. Register spoken aliases with `add`. For a PC rename, preview `npc_rename.py` with `--type pc --dry-run`. Retiring a PC preserves the sheet under `characters/retired/` and keeps its roster copy active while another campaign still uses it.
 
-Combat starts with the active system's initiative procedure in `scripts/combat.md`. Store the resulting order in `state.md → ## Active Combat`. Tick effects on each actor's turn. At encounter end sync sheets, clear the encounter, close the display turn order and apply earned XP.
+```bash
+python3 -B "<plugin-root>/scripts/gm.py" scripts/name_registry.py sync --campaign "NAME"
+```
+
+Combat starts with the active system's initiative procedure in `scripts/combat.md`. Store the resulting order in `state.md → ## Active Combat`. After all actors finish round N, run the tracker’s numbered `effect round N` once for the whole party. At encounter end sync sheets, clear the encounter, close the display turn order and apply earned XP.
 
 ## `/gm rest <short|long>`
 

@@ -92,6 +92,10 @@ inclusion:
     edge_type: met
     lifetime: event
     patterns:
+      - template: "X遇见了Y"
+        emits: [{from: X, to: Y, type: met}]
+      - template: "X与Y会面"
+        emits: [{from: X, to: Y, type: met}]
       - template: "X met Y"
         emits: [{from: X, to: Y, type: met}]
       - template: "X met Y at Z"
@@ -132,6 +136,10 @@ inclusion:
     edge_type: shelters
     lifetime: state
     patterns:
+      - template: "X庇护了Y"
+        emits: [{from: X, to: Y, type: shelters}]
+      - template: "X收留了Y"
+        emits: [{from: X, to: Y, type: shelters}]
       - template: "X sheltered Y"
         emits: [{from: X, to: Y, type: shelters}]
       - template: "X is sheltering Y"
@@ -710,6 +718,10 @@ inclusion:
     edge_type: helped
     lifetime: event
     patterns:
+      - template: "X帮助了Y"
+        emits: [{from: X, to: Y, type: helped}]
+      - template: "X协助了Y"
+        emits: [{from: X, to: Y, type: helped}]
       - template: "X helped Y"
         emits: [{from: X, to: Y, type: helped}]
       - template: "X helped Y do Z"
@@ -773,6 +785,10 @@ inclusion:
     edge_type: betrayed
     lifetime: event
     patterns:
+      - template: "X背叛了Y"
+        emits: [{from: X, to: Y, type: betrayed}]
+      - template: "Y被X背叛"
+        emits: [{from: X, to: Y, type: betrayed}]
       - template: "X turned on Y"
         emits: [{from: X, to: Y, type: betrayed}]
       - template: "X betrayed Y"
@@ -917,6 +933,10 @@ borderline:
     edge_type: allied_with
     lifetime: state
     patterns:
+      - template: "X与Y结盟"
+        emits: [{from: X, to: Y, type: allied_with}]
+      - template: "X和Y结盟"
+        emits: [{from: X, to: Y, type: allied_with}]
       - template: "X allied with Y"
         emits: [{from: X, to: Y, type: allied_with}]
     symmetric: true

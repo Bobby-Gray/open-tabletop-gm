@@ -21,6 +21,7 @@ import pathlib
 import re
 import sys
 import sqlite3
+import uuid
 from contextlib import closing
 import time
 
@@ -188,7 +189,7 @@ def _merge_tracker(snap: dict, tracker: dict) -> None:
     if conds:
         merged = set(snap.get("conditions") or []) | {c.lower() for c in conds}
         snap["conditions"] = sorted(merged)
-    if entry.get("concentration"):
+    if "concentration" in entry:
         snap["concentration"] = entry["concentration"]
     if entry.get("exhaustion"):
         snap["exhaustion"] = max(snap.get("exhaustion") or 0, int(entry["exhaustion"]))
@@ -381,32 +382,51 @@ def _legacy(folder, name):
 
 def cmd_record(args):
     folder = _resolve_campaign(args.campaign)
+    owner = args.session_id or os.environ.get("AGY_CONVERSATION_ID", "")
+    if getattr(args, "new_session", False):
+        owner = uuid.uuid4().hex
     rdir = folder / ".recap"
     if args.cmd == "discard" and not (rdir / "history.sqlite3").exists():
         return 0
     rdir.mkdir(exist_ok=True)
-    now = snapshot_party(folder)
-    data = json.dumps(now)
     with closing(sqlite3.connect(rdir / "history.sqlite3")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, start TEXT NOT NULL, end TEXT)")
-        opened = db.execute("SELECT id FROM sessions WHERE end IS NULL").fetchone()
+        columns = {col[1] for col in db.execute("PRAGMA table_info(sessions)")}
+        if "owner" not in columns:
+            # Pre-conversation snapshots remain available to the original unscoped CLI.
+            db.execute("ALTER TABLE sessions ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE sessions ADD COLUMN finished INTEGER")
+            db.execute("UPDATE sessions SET finished=id WHERE end IS NOT NULL")
+            db.execute("CREATE UNIQUE INDEX one_open_per_owner ON sessions(owner) WHERE end IS NULL")
+        opened = db.execute("SELECT id FROM sessions WHERE owner=? AND end IS NULL", (owner,)).fetchone()
+        if args.cmd == "discard":
+            if opened:
+                db.execute("DELETE FROM sessions WHERE id=?", opened)
+            return 0
+        now = snapshot_party(folder)
+        data = json.dumps(now)
         if args.cmd == "begin":
             if not opened:
-                db.execute("INSERT INTO sessions(start) VALUES (?)", (data,))
+                db.execute("INSERT INTO sessions(owner,start) VALUES (?,?)", (owner, data))
+            if getattr(args, "new_session", False):
+                print(owner)
             return 0
-        if args.cmd == "discard":
-            db.execute("DELETE FROM sessions WHERE end IS NULL")
-            return 0
+        finished = db.execute("SELECT COALESCE(MAX(finished),0)+1 FROM sessions").fetchone()[0]
         if opened:
-            db.execute("UPDATE sessions SET end=? WHERE id=?", (data, opened[0]))
+            db.execute("UPDATE sessions SET end=?, finished=? WHERE id=?", (data, finished, opened[0]))
+        elif args.cmd == "end" and owner:
+            # A retry after end (or after discard) cannot borrow another game's opening.
+            return 0
         else:
             # Older workflows only took a snapshot at /gm end. Use the last
             # completed party as their starting point and make retries idempotent.
-            row = db.execute("SELECT end FROM sessions ORDER BY id DESC LIMIT 1").fetchone()
+            row = db.execute("SELECT end FROM sessions WHERE owner=? AND end IS NOT NULL "
+                             "ORDER BY finished DESC LIMIT 1", (owner,)).fetchone()
             previous = json.loads(row[0]) if row else _legacy(folder, "last")
             if not row or previous["characters"] != now["characters"]:
-                db.execute("INSERT INTO sessions(start, end) VALUES (?, ?)", (json.dumps(previous or now), data))
+                db.execute("INSERT INTO sessions(owner,start,end,finished) VALUES (?,?,?,?)",
+                           (owner, json.dumps(previous or now), data, finished))
     if getattr(args, "out", None):
         pathlib.Path(args.out).expanduser().write_text(data, encoding="utf-8")
     if getattr(args, "print", False):
@@ -424,11 +444,21 @@ def cmd_diff(args):
     else:
         history = folder / ".recap" / "history.sqlite3"
         row = None
+        owner = None if args.latest else args.session_id or os.environ.get("AGY_CONVERSATION_ID")
         if history.is_file():
             with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-                row = db.execute("SELECT start,end FROM sessions WHERE end IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+                columns = {col[1] for col in db.execute("PRAGMA table_info(sessions)")}
+                if "owner" in columns:
+                    row = db.execute("SELECT start,end FROM sessions WHERE end IS NOT NULL "
+                                     "AND (? IS NULL OR owner=?) ORDER BY finished DESC LIMIT 1",
+                                     (owner, owner)).fetchone()
+                elif columns and not owner:
+                    row = db.execute("SELECT start,end FROM sessions WHERE end IS NOT NULL "
+                                     "ORDER BY id DESC LIMIT 1").fetchone()
         if row:
             before, after = map(json.loads, row)
+        elif owner:
+            before = after = None
         else:
             last = _legacy(folder, "last")
             previous = _legacy(folder, "prev")
@@ -461,16 +491,24 @@ def main() -> int:
 
     sp = sub.add_parser("snapshot", help="snapshot the party's current state")
     sp.add_argument("--campaign", required=True)
+    sp.add_argument("--session-id", help="AGY conversation ID")
     sp.add_argument("--out", help="also write the snapshot JSON to this path")
     sp.add_argument("--print", action="store_true", help="print snapshot to stdout")
     sp.set_defaults(func=cmd_record)
     for name in ("begin", "end", "discard"):
         action = sub.add_parser(name, help=f"{name} the current session snapshot")
         action.add_argument("--campaign", required=True)
+        identity = action.add_mutually_exclusive_group()
+        identity.add_argument("--session-id", help="AGY conversation ID (default: AGY_CONVERSATION_ID)")
+        if name == "begin":
+            identity.add_argument("--new-session", action="store_true", help="Print a new manual session ID")
         action.set_defaults(func=cmd_record)
 
     sp = sub.add_parser("diff", help="diff against the last snapshot and print a summary")
     sp.add_argument("--campaign", required=True)
+    identity = sp.add_mutually_exclusive_group()
+    identity.add_argument("--session-id", help="Show this conversation's last completed session")
+    identity.add_argument("--latest", action="store_true", help="Show the campaign's last completed session")
     sp.add_argument("--before", help="explicit before-snapshot file (default: prev/last)")
     sp.add_argument("--after", help="explicit after-snapshot file (default: snapshot now)")
     sp.add_argument("--json", action="store_true", help="emit structured changes + summary")

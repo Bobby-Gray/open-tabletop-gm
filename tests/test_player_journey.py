@@ -29,7 +29,7 @@ def play(base):
     project = base / "Table with spaces"
     project.mkdir()
     os.chdir(project)
-    subprocess.run([sys.executable, "-B", str(ROOT / "scripts/install_agy.py"), "--project", str(project)],
+    subprocess.run([sys.executable, "-B", str(ROOT / "scripts/install_agy.py"), "--yes", "--project", str(project)],
                    check=True)
     plugin = project / ".agents/plugins/agy-tabletop-gm"
 

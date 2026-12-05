@@ -1,0 +1,16 @@
+#!/bin/sh
+# AGY runs plugin hooks from the plugin directory. Keep the event on stdin.
+for python in python3 python; do
+    if command -v "$python" >/dev/null 2>&1 && "$python" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null; then
+        exec "$python" -B ./scripts/gm.py scripts/autosave_checkpoint.py "$@"
+    fi
+done
+if command -v uv >/dev/null 2>&1; then
+    python=$(uv python find --no-project --managed-python --offline --no-python-downloads --no-cache '>=3.10,<4' 2>/dev/null) &&
+        exec "$python" -B ./scripts/gm.py scripts/autosave_checkpoint.py "$@"
+fi
+if [ "$1" = "--session-start" ]; then
+    printf '%s\n' '{}'
+else
+    printf '%s\n' '{"decision":"stop"}'
+fi

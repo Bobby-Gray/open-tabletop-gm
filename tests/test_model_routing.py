@@ -55,3 +55,25 @@ def test_turn_reports_requested_model_and_original_host_reply(capsys):
     assert result["reported_model"] is None
     assert result["requested_model"] == "gemini-4-carbon-high"
     assert result["advice"] == response["response"]
+
+
+@pytest.mark.parametrize("event, outcome", [
+    ({"event": "result"}, "continue_with_gm"),
+    ({"event": "result", "result": {"status": "DENIED"}}, "continue_with_gm"),
+    ({"event": "result", "result": {"status": "SUCCESS", "response": "Trace the succession."}}, "advice"),
+])
+def test_complex_setup_calls_once_and_reuses_the_outcome(tmp_path, monkeypatch, event, outcome):
+    camp = tmp_path / "campaigns/sea"
+    camp.mkdir(parents=True)
+    (camp / "state.md").write_text("unrelated private GM facts", encoding="utf-8")
+    monkeypatch.setenv("AGY_GM_DATA_OVERRIDE", str(tmp_path))
+    with patch("shutil.which", return_value="/bin/agy"), patch.object(subprocess, "run") as run:
+        run.return_value = subprocess.CompletedProcess([], 0, json.dumps(event), "")
+        assert routing.worldbuilding("sea", "gemini-4-carbon-high", "local")["status"] == "continue_with_gm"
+        run.assert_not_called()
+        first = routing.worldbuilding("sea", "neon", "The succession changes three alliances.")
+        second = routing.worldbuilding("sea", "neon", "Resume setup")
+        assert first == second
+        assert first.get("status", "advice") == outcome
+        run.assert_called_once()
+        assert "unrelated private GM facts" not in run.call_args.kwargs["input"]

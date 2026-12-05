@@ -15,9 +15,11 @@ Two ruleset versions are supported. The campaign's chosen version is recorded on
 
 `2014` is the default for legacy campaigns predating the field. The migrator script (`scripts/migrate_system_version.py`) stamps `2014` into pre-field campaigns when invoked at `/gm load`.
 
-Per-version data files (when built) live under `systems/dnd5e/data/`:
-- `dnd5e_srd.json` — 2014 dataset
-- `dnd5e_srd_2024.json` — 2024 dataset (build via `build_srd.py --version 2024`; see `lookup.py --version`)
+Prepare the selected edition in the active data root’s rules cache. Run commands from the game workspace, replacing `<plugin-root>` with the installed plugin’s absolute path and `NAME` with the campaign name.
+
+```bash
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/build_srd.py --ensure --campaign "NAME"
+```
 
 System-version-aware scripts (`lookup.py`, `build_srd.py`, etc.) accept a `--campaign <name>` flag (resolves the version from state.md) or an explicit `--version <value>` override. When neither is given, they fall back to `2014`.
 
@@ -46,10 +48,10 @@ Proficiency bonus by level: +2 (1–4), +3 (5–8), +4 (9–12), +5 (13–16), +
 
 **Generation scripts:**
 ```bash
-python3 systems/dnd5e/ability-scores.py roll                       # 3 arrays of 4d6kh3
-python3 systems/dnd5e/ability-scores.py pointbuy                   # show 27-point cost table
-python3 systems/dnd5e/ability-scores.py pointbuy --check STR=15 DEX=10 CON=14 INT=8 WIS=12 CHA=13
-python3 systems/dnd5e/ability-scores.py modifiers STR=15 DEX=10 CON=14 INT=8 WIS=12 CHA=13
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/ability-scores.py roll                       # 3 arrays of 4d6kh3
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/ability-scores.py pointbuy                   # show 27-point cost table
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/ability-scores.py pointbuy --check STR=15 DEX=10 CON=14 INT=8 WIS=12 CHA=13
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/ability-scores.py modifiers STR=15 DEX=10 CON=14 INT=8 WIS=12 CHA=13
 ```
 
 ---
@@ -83,24 +85,24 @@ unknown race exits non-zero rather than applying nothing, so a typo cannot
 produce a sheet that is quietly missing its bonuses.
 
 ```bash
-python3 systems/dnd5e/character.py calc --class fighter --level 1 \
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py calc --class fighter --level 1 -c "NAME" \
     STR=15 DEX=10 CON=14 INT=9 WIS=11 CHA=13 \
     --armor chain-mail --shield --fighting-style defense \
     --proficient STR CON Athletics Intimidation
 
-python3 systems/dnd5e/character.py calc --class cleric --level 1 \
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py calc --class cleric --level 1 --ruleset 2014 \
     --race dwarf --subrace hill-dwarf \
     STR=15 DEX=10 CON=14 INT=9 WIS=13 CHA=11
 
 # 2024 rules use Background ability increases (+2/+1 or +1/+1/+1):
-python3 systems/dnd5e/character.py calc --class fighter --level 1 \
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py calc --class fighter --level 1 --ruleset 2024 \
     --background soldier --background-asi STR=2,CON=1 \
     STR=15 DEX=13 CON=14 INT=8 WIS=12 CHA=10
 
-python3 systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2 --campaign <name>
-python3 systems/dnd5e/character.py hitdie --die d10 --con-mod 2 --hp 9 --max-hp 20 --remaining 3 --campaign <name>
-python3 systems/dnd5e/character.py rest long --level 5 --hd-remaining 1 --hp 9 --max-hp 38 --campaign <name>
-python3 systems/dnd5e/character.py xp --level 1 --gained 150
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2 --campaign "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py hitdie --die d10 --con-mod 2 --hp 9 --max-hp 20 --remaining 3 --campaign "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py rest long --level 5 --hd-remaining 1 --hp 9 --max-hp 38 --campaign "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/character.py xp --level 1 --gained 150
 ```
 
 ---
@@ -171,32 +173,32 @@ Award Inspiration immediately when a player makes a bold roleplay choice, acts o
 
 ## SRD Data Lookup
 
-The bundled dataset covers 1,467 records: spells, equipment, magic items, conditions, monsters, races, subraces, class features.
+The rules cache contains the records available for the selected edition. Pass the campaign name for edition-aware lookups.
 
 ```bash
-python3 systems/dnd5e/lookup.py spell "fireball"
-python3 systems/dnd5e/lookup.py race "dwarf"            # incl. ability_bonuses
-python3 systems/dnd5e/lookup.py subrace "hill dwarf"    # bonuses STACK on the race's
-python3 systems/dnd5e/lookup.py item "cloak of protection"
-python3 systems/dnd5e/lookup.py feature "sneak attack"
-python3 systems/dnd5e/lookup.py condition "poisoned"
-python3 systems/dnd5e/lookup.py monster "goblin"
-python3 systems/dnd5e/lookup.py monster "dragon" --all
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py spell "fireball" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py race "dwarf" -c "NAME"            # incl. ability_bonuses
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py subrace "hill dwarf" -c "NAME"    # bonuses STACK on the race's
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py item "cloak of protection" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py feature "sneak attack" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py condition "poisoned" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py monster "goblin" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/lookup.py monster "dragon" --all -c "NAME"
 ```
 
 Sync dataset from upstream sources when needed:
 ```bash
-python3 systems/dnd5e/sync_srd.py           # rebuild if upstream has new commits
-python3 systems/dnd5e/sync_srd.py --force   # always rebuild
-python3 systems/dnd5e/build_srd.py --status # show current dataset metadata
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/sync_srd.py -c "NAME"         # rebuild if upstream has new commits
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/sync_srd.py --force -c "NAME" # always rebuild
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/build_srd.py --status -c "NAME" # show current dataset metadata
 ```
 
 ---
 
 ## 2024 Weapon Mastery & Active Effects
 
-- **2024 Weapon Mastery:** Pass `--mastery <property>` (plus `--ability-mod`, `--prof`, `--topple-dc`, `--target-con-save`) to `scripts/combat.py attack`, or run `python3 scripts/combat.py masteries` / `python3 scripts/combat.py mastery <property>`. Mastery options only apply when system is `dnd5e`.
-- **Tracked Modifiers (`--effects`):** Track Bless/Bane/etc. via `tracker.py -c <campaign> effect start <actor> Bless 1m conc --mod +1d4 --on attack,save` and apply automatically via `--effects <actor> -c <campaign>` on `scripts/dice.py` and `scripts/combat.py attack`.
+- **2024 Weapon Mastery:** Pass `--mastery <property>` (plus `--ability-mod`, `--prof`, `--topple-dc`, `--target-con-save`) to `scripts/combat.py attack`, or run `python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py masteries -c "NAME"` / `python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py mastery topple -c "NAME"`. Mastery options only apply when system is `dnd5e`.
+- **Tracked Modifiers (`--effects`):** Track Bless/Bane/etc. via `tracker.py -c <campaign> effect start <target> Bless 1m conc --source <caster> --mod +1d4 --on attack,save` and apply automatically via `--effects <actor> -c <campaign>` on `scripts/dice.py` and `scripts/combat.py attack`.
 
 ---
 

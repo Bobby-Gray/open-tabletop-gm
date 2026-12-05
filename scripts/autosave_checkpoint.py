@@ -283,6 +283,21 @@ def _handle_binding(args, parser, stdin_obj, binding):
     else:
         directory = pathlib.Path(paths.filesystem_name(current["directory"])) if current.get("directory") else None
         runtime = pathlib.Path(paths.filesystem_name(current["runtime"])) if current.get("runtime") else None
+        ctx = paths.project_context()
+        if ctx and directory and runtime:
+            # Pre-upgrade bindings may refer to an external root that the project
+            # can no longer use. A fresh bind selects the local campaign.
+            try:
+                root = paths.checked_project_data_root(ctx["project_root"], runtime.parent)
+                expected = root / "campaigns" / paths.filesystem_name(paths.validate_name(campaign))
+                if (directory.resolve() != expected.resolve()
+                        or not (directory / "state.md").resolve().is_relative_to(root)
+                        or runtime.resolve() != (root / ".runtime").resolve()):
+                    raise ValueError("stale project binding")
+            except (OSError, ValueError, TypeError):
+                if not args.snapshot_only:
+                    print(json.dumps({"decision": "stop"}))
+                return 0
     if not directory or not runtime or not autosave_enabled(directory) or (new_turns == prev and not reason):
         if not args.snapshot_only:
             print(json.dumps({"decision": "stop"}))

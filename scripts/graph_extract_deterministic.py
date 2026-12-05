@@ -14,19 +14,14 @@ Trade vs. Phase 1 (Haiku):
   - Cost: zero LLM calls
   - Portability: no Claude API dependency — usable in open-tabletop-gm too
 """
+from bisect import bisect_right
 import json
 import pathlib
 import re
 import sys
 from typing import Optional
 
-try:
-    import yaml
-except ImportError:
-    print("error: PyYAML required for deterministic extraction. Install: pip3 install pyyaml",
-          file=sys.stderr)
-    sys.exit(2)
-
+from name_registry import campaign_npc_names, campaign_pc_names
 
 _SKILL_ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Public repo layout (claude-dnd-skill repo) puts the seed under data/graph/.
@@ -41,6 +36,7 @@ _VERB_TABLE_CANDIDATES = (
 
 
 def load_verb_table(path: Optional[pathlib.Path] = None) -> dict:
+    import yaml
     if path is not None:
         candidates = (path,)
     else:
@@ -56,17 +52,15 @@ def load_verb_table(path: Optional[pathlib.Path] = None) -> dict:
 # ── entity recognition ─────────────────────────────────────────────────────
 
 
-_NPC_TABLE_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|")
-_NPC_FULL_HEADING_RE = re.compile(r"^###\s+(.+?)\s*$")
-_FACTION_HEADING_RE = re.compile(r"^###\s+(?:The\s+)?([A-Z][\w\s'-]+?)\s*$")
-_PLACE_HEADING_RE = re.compile(r"^###?\s+([A-Z][\w\s'-]+?)\s*$")
+_WORLD_HEADING = re.compile(r"^###[ \t]+(.+?)\s*$")
 
 
 def _is_likely_name(s: str) -> bool:
-    """Heuristic: entity names start with a capital and aren't pure header text."""
-    if not s or not s[0].isupper():
+    """Accept names in cased and uncased scripts from canonical name fields."""
+    if not s or not s[0].isalpha() or s[0].islower():
         return False
-    if s.lower() in {"name", "npc", "faction", "place", "n/a", "none", "tbd", "---"}:
+    if s.lower() in {"name", "npc", "faction", "place", "n/a", "none", "tbd", "---",
+                     "姓名", "名字", "名称", "角色", "角色名", "人物", "势力", "阵营", "地点", "无", "待定"}:
         return False
     if any(c in s for c in "|*_<>"):
         return False
@@ -83,23 +77,8 @@ def build_entity_set(campaign_dir: pathlib.Path) -> set:
       - npcs-full.md headings (### NPC Name)
       - world.md headings (### Faction or Place)
     """
-    entities: set = set()
-
-    # npcs.md table
-    npcs = campaign_dir / "npcs.md"
-    if npcs.exists():
-        for line in npcs.read_text(encoding="utf-8").splitlines():
-            m = _NPC_TABLE_ROW_RE.match(line)
-            if m and _is_likely_name(m.group(1)):
-                entities.add(m.group(1).strip())
-
-    # npcs-full.md headings
-    full = campaign_dir / "npcs-full.md"
-    if full.exists():
-        for line in full.read_text(encoding="utf-8").splitlines():
-            m = _NPC_FULL_HEADING_RE.match(line)
-            if m and _is_likely_name(m.group(1)):
-                entities.add(m.group(1).strip())
+    entities = {name for name in campaign_npc_names(campaign_dir) + campaign_pc_names(campaign_dir)
+                if _is_likely_name(name)}
 
     # world.md — H3 headings for factions and places
     world = campaign_dir / "world.md"
@@ -108,11 +87,11 @@ def build_entity_set(campaign_dir: pathlib.Path) -> set:
         in_places = False
         for line in world.read_text(encoding="utf-8").splitlines():
             if line.startswith("## "):
-                in_factions = "faction" in line.lower()
+                in_factions = any(term in line.lower() for term in ("faction", "派系", "阵营", "势力", "组织"))
                 in_places = ("place" in line.lower() or "location" in line.lower()
-                             or "geography" in line.lower())
+                             or any(term in line.lower() for term in ("geography", "地点", "地区", "地理")))
             elif (in_factions or in_places) and line.startswith("### "):
-                m = _NPC_FULL_HEADING_RE.match(line)
+                m = _WORLD_HEADING.match(line)
                 if m and _is_likely_name(m.group(1)):
                     entities.add(m.group(1).strip())
 
@@ -222,7 +201,7 @@ def build_pattern_regex(template: str, entity_alt: str,
     # V is used in future-tense templates like "X plans to V Y" where the
     # verb between the modal phrase and the object varies across sentences
     # ("plans to file", "plans to meet", "plans to attack the city").
-    parts = re.split(r"\b([XYZV])\b", template)
+    parts = re.split(r"(?<![a-zA-Z0-9_])([XYZV])(?![a-zA-Z0-9_])", template)
     rebuilt = []
     seen = set()
     # Categorical target: "a/an/the/some" + 1-2 lowercase nouns. Capture only
@@ -259,16 +238,37 @@ def build_pattern_regex(template: str, entity_alt: str,
 # ── source-context helpers ──────────────────────────────────────────────────
 
 
+_DIGITS = {**dict(zip("零一二三四五六七八九", range(10))), "〇": 0, "两": 2, "兩": 2}
+_UNITS = {"十": 10, "百": 100, "千": 1000}
+_ORDINAL = r"(\d+|[零〇一二两兩三四五六七八九十百千]+)"
+_SESSION = re.compile(r"^#{1,3}[ \t]*(?:Session[ \t]+(\d+)|第[ \t]*" + _ORDINAL
+                      + r"[ \t]*(?:场|場|次|幕)|(?:场次|場次|会话|會話|团次|團次)[ \t]*[：:]?[ \t]*"
+                      + _ORDINAL + ")", re.MULTILINE | re.IGNORECASE)
+
+
+def _ordinal_number(value):
+    if value.isdecimal():
+        return int(value)
+    if all(c in _DIGITS for c in value):
+        return int("".join(str(_DIGITS[c]) for c in value))
+    total = digit = 0
+    for c in value:
+        if c in _UNITS:
+            total += (digit or 1) * _UNITS[c]
+            digit = 0
+        else:
+            digit = _DIGITS[c]
+    return total + digit
+
+
+def last_session_slice(text: str) -> str:
+    matches = list(_SESSION.finditer(text))
+    return text[matches[-1].start():] if matches else text
+
+
 def session_for_offset(text: str, offset: int) -> Optional[int]:
-    """Find the most recent '## Session N' / 'Session N' header before `offset`."""
-    head = text[:offset]
-    matches = list(re.finditer(r"^#{1,3}\s*Session\s+(\d+)", head, re.MULTILINE | re.IGNORECASE))
-    if matches:
-        try:
-            return int(matches[-1].group(1))
-        except ValueError:
-            return None
-    return None
+    matches = list(_SESSION.finditer(text, 0, offset))
+    return _ordinal_number(next(n for n in matches[-1].groups() if n)) if matches else None
 
 
 # ── extraction ──────────────────────────────────────────────────────────────
@@ -322,10 +322,7 @@ def extract_proposals(campaign_dir: pathlib.Path,
         if last_session_only:
             # Trim to the last "## Session N" block only
             text = log.read_text(encoding="utf-8")
-            heads = list(re.finditer(r"^##\s*Session\s+\d+", text, re.MULTILINE | re.IGNORECASE))
-            if heads:
-                text = text[heads[-1].start():]
-            sources.append((log.name, text))
+            sources.append((log.name, last_session_slice(text)))
         else:
             sources.append((log.name, log.read_text(encoding="utf-8")))
 
@@ -334,6 +331,8 @@ def extract_proposals(campaign_dir: pathlib.Path,
     # signals they need human review). Iterating both gives much better recall.
     entries = list(verb_table.get("inclusion") or []) + list(verb_table.get("borderline") or [])
 
+    sentence_ends = {name: [m.end() for m in re.finditer(r"[.!?。！？\n]", text)]
+                     for name, text in sources}
     proposals: list = []
     seen: set = set()  # dedupe by (from, to, type, anchor) tuple
 
@@ -367,10 +366,15 @@ def extract_proposals(campaign_dir: pathlib.Path,
                     continue
                 for src_file, src_text in sources:
                     for match in pat_re.finditer(src_text):
-                        sent_start = src_text.rfind(".", 0, match.start()) + 1
-                        sent_end = src_text.find(".", match.end())
-                        sent_end = len(src_text) if sent_end == -1 else sent_end + 1
+                        ends = sentence_ends[src_file]
+                        before = bisect_right(ends, match.start())
+                        after = bisect_right(ends, match.end())
+                        sent_start = ends[before - 1] if before else 0
+                        sent_end = ends[after] if after < len(ends) else len(src_text)
                         anchor = src_text[sent_start:sent_end].strip()
+                        if (re.search(r"如果|假如|假设|据说|传闻|否认", src_text[sent_start:match.start()])
+                                or anchor.endswith(("？", "?"))):
+                            continue
                         if len(anchor) > 240:
                             anchor = src_text[match.start():match.end()].strip()
                         sess = session_for_offset(src_text, match.start())

@@ -102,7 +102,7 @@ Mid-session style feedback (*"shorter"*, *"less gore"*, *"faster combat"*) goes 
 
 ## Display Companion, Queue, Audio & Tutor Mode
 
-- **Startup & shutdown safety:** Launch `display/start-display.sh` using `run_command` with `IsDaemon=True` and `WaitMsBeforeAsync=5000` so the Flask display server runs persistently in the background. If display is stopped, `send.py`, `push_stats.py`, and `gm_display_turn.py` exit quietly; never treat display absence as a campaign fault.
+- Start the project's display with `python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_display_turn.py start`. The launcher starts the background server and prints its address. Use the same command prefix with `status` or `stop` to manage this instance. The GM can continue play with the display closed.
 - Register the selected campaign before pushing its sidebar, using the fixed launcher commands in `scripts/startup.md`. The server restores that campaign's tail. Supply the full party, world time, factions and quests on load.
 - Pull one phone batch with `poll --consumer "CONVERSATION_ID" --json`. Keep its ID with the turn, then acknowledge that ID after successful delivery. Honour narration-length and individual roll-mode directives for that turn. Send the ordered narration, dice and stats as one `send` command.
 - With autorun on, use the same consumer with `poll --wait` and the host's background notification. Wait for the next open player decision after resolving this turn.

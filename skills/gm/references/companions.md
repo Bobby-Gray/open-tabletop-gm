@@ -16,7 +16,7 @@ Write all player-facing prompts, option labels, briefings, and summaries in the 
 
 ## Why Isolate the Companion Subagent
 
-You remain the GM — adjudicating the world, dice, enemies, and rules — while the companion subagent chooses what *that NPC* thinks, feels, says, and attempts. The GM gives the native agent a clean conversation containing its sheet and witnessed events. Confirm that the host grants it no filesystem, shell or other tools before sending the briefing. If the agent is missing or its isolation cannot be verified, play the companion from its card in GM mode.
+You remain the GM — adjudicating the world, dice, enemies, and rules — while the companion subagent chooses what *that NPC* thinks, feels, says, and attempts. The GM gives the native agent a clean conversation containing its sheet and witnessed events. Before sending a briefing, verify the effective tool permissions of this companion session. A listing that provides only its name, its requested configuration or the parent’s tool list leaves that verification pending. Use only the registered companion for autonomous play.
 
 - **Campaign sheet** (`companions/<Slug>.md`, from `<plugin-root>/templates/companion.md`): record what this person knows, believes and remembers, their opinions and system stats. Mark the NPC as a companion in `npcs.md`. Keep GM secrets in `npcs-full.md`.
 - **Native agent** (`<plugin-root>/agents/companion.md`): the full plugin registers `companion` with `model: inherit` and an empty tool list. Use the host's discovered name. Leave inherited approvals in force.
@@ -25,9 +25,9 @@ You remain the GM — adjudicating the world, dice, enemies, and rules — while
 
 ## At Session Load
 
-Read all files in `companions/` whose `**Status:**` is `active`. Note active companions briefly in the load recap (name + one visible detail). Do **not** spawn subagents at load — spawn each one lazily on its first trigger (invoke the discovered native `companion` with its own card and the current briefing), then reuse that same `conversationId` via `send_message` for the rest of the session. At the next session, brief a fresh agent from the updated sheet and journal on its first trigger.
+Read all files in `companions/` whose `**Status:**` is `active`. Note active companions briefly in the load recap (name + one visible detail). Spawn the discovered native `companion` on its first trigger. If the host verifies the child's effective permissions before launch, include its card and briefing on that first call. If permissions are visible only after launch, open the child with just `READY CHECK`. Inspect the host's record for that new conversation before sending game material. A reply of `READY` only acknowledges the handshake. Once isolation is verified, use `send_message` on that same `conversationId` for the card, briefing and subsequent turns. At the next session, brief a fresh agent from the updated sheet and journal on its first trigger.
 
-*(Do not fall back to a general-purpose file-reading subagent if the isolated `companion` agent type is unavailable — run the companion cleanly in `dm` mode yourself to preserve secret isolation.)*
+If the companion is missing, its effective isolation cannot be verified, spawning is denied, or its conversation times out, disappears or returns an unusable reply, take over in the same turn as GM. Use the card, its saved journal and the last acknowledged in-scene events. Tell the table you are voicing the companion for this session. Disregard late replies for the abandoned turn to avoid applying an action or journal update twice. Keep the player's saved companion preference for the next session.
 
 ---
 
@@ -55,7 +55,7 @@ JUST HAPPENED: <PC words/actions and outcomes witnessed by <Name>>
 
 - **`add <name> [agent|dm]`:** Requires `npcs-full.md` entry. Build `companions/<Slug>.md` using `<plugin-root>/systems/<system>/system.md` stats (if `dnd5e`, party level PC-style block; if `pf2e`/`brp`/`cwn`, matching system sheet format) using strictly in-character knowledge + seed opinions + 5–10 initial journal lines. Set `npcs.md` Attitude to `companion` and append live flag to `state.md → ## Live State Flags`.
 - **`leave <name> [reason]`:** Mark `**Status:** left (S<N>, <reason>)` (or `away (<where>)`), trigger one final `aftermath` farewell, restore `npcs.md` attitude from opinions, and update `## Live State Flags`.
-- **`mode <name> agent|dm`:** Run `end-of-session reflection` first when switching `agent` -> `dm`, then flip `**Mode:**`.
+- **`mode <name> agent|dm`:** When switching to `dm`, request a final reflection from a connected agent or journal the last acknowledged events locally, then flip `**Mode:**`.
 - **`on` / `off`:** Flip `companion_agents: on|off` in `state.md → ## Session Flags`.
 - **`status [name]`:** Show opinions, current goal, and last 3 journal entries without calling a subagent.
 - **`ask <name> <message>`:** Out-of-character GM check with the companion subagent before a pivotal scene.

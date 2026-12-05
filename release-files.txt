@@ -77,6 +77,8 @@ docs/screenshots/demo-v3.gif
 hooks.json
 plugin.json
 release-files.txt
+scripts/agy-hook
+scripts/agy-hook.cmd
 scripts/autosave_checkpoint.py
 scripts/calendar.py
 scripts/campaign_search.py
@@ -90,6 +92,7 @@ scripts/general.md
 scripts/gm.py
 scripts/gm_display_turn.py
 scripts/gm_graph.py
+scripts/gm_runtime.py
 scripts/graph_extract_deterministic.py
 scripts/import_campaign.py
 scripts/install_agy.py
@@ -100,6 +103,8 @@ scripts/npc_rename.py
 scripts/oracle.py
 scripts/path_config.py
 scripts/paths.py
+scripts/plugin_install.py
+scripts/python_runtime.py
 scripts/script_ranges.py
 scripts/session_recap.py
 scripts/startup.md
@@ -113,6 +118,7 @@ skills/gm/references/gm-core.md
 skills/gm/references/import.md
 skills/gm/references/new.md
 skills/gm/references/session.md
+skills/gm/references/setup.md
 systems/TEMPLATE.md
 systems/UI-MANIFEST.md
 systems/brp/NOTICE

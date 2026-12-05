@@ -60,10 +60,12 @@ jobs:
         shell: bash
         run: |
           python -m pip install pytest flask flask-cors pyyaml
+          export TABLETOP_TEST_WHEELHOUSE="$RUNNER_TEMP/gm-wheels"
+          python -m pip download --dest "$TABLETOP_TEST_WHEELHOUSE" PyYAML python-docx
           agy --version
-          python -B scripts/install_agy.py
+          python -B scripts/install_agy.py --yes
           python -B scripts/install_agy.py --doctor
-          python -B -m pytest -q tests/test_player_journey.py
+          python -B -m pytest -q tests/test_player_journey.py tests/test_revision_acceptance_hooks.py tests/test_python_setup.py
       - name: Verify the installed background interpreter
         shell: python
         run: |
@@ -77,6 +79,7 @@ jobs:
           assert interpreter.parts[-2:] == expected.parts
           runtime = Path(subprocess.check_output([*launcher, "scripts/paths.py", "runtime-dir"], encoding="utf-8").strip())
           display = [*launcher, "scripts/gm_display_turn.py"]
+          subprocess.run([*launcher, "--prepare", "display", "--yes"], check=True)
           try:
               subprocess.run([*display, "start"], check=True)
               instance = json.loads((runtime / "display-instance.json").read_text(encoding="utf-8"))
@@ -103,9 +106,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install test dependencies
         # flask/flask-cors: three tests import display/gm-display-app.py directly.
-        # pyyaml: scripts/graph_extract_deterministic.py sys.exit(2)s at import
-        # without it, which crashes pytest's collector with INTERNALERROR rather
-        # than a readable failure. It is NOT in display/requirements.txt.
+        # PyYAML loads the graph verb table in deterministic save tests.
         # pygame and numpy ARE in display/requirements.txt but are runtime-only
         # (dice server, TTS) and cost real build time, so they stay out.
         run: python -m pip install --upgrade pip pytest flask flask-cors pyyaml

@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-import install_agy as installer
+import plugin_install as installer
 
 ROOT = Path(__file__).resolve().parents[1]
 

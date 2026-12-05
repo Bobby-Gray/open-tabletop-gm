@@ -16,12 +16,15 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from gm import file_lock
 from paths import (PROJECT_CONFIG_NAME, _root, campaigns_dir, characters_dir, list_campaigns,
-                   path_text, project_context, read_project_config, write_json)
+                   checked_project_data_root, filesystem_name, path_text, project_context, read_json,
+                   read_project_config, write_json)
 
 ENV_VAR = "AGY_GM_CAMPAIGN_ROOT"
 SHELLRC_CANDIDATES = [
@@ -125,28 +128,72 @@ def _write_project_data_root(ctx: dict, stored_value: str) -> None:
 
 def _set_project(ctx: dict, new: str) -> None:
     proj_root = ctx["project_root"].resolve()
-    cand = pathlib.Path(new).expanduser()
-    target = (cand if cand.is_absolute() else proj_root / cand).resolve()
-    if target == proj_root or target in proj_root.parents or target.is_relative_to(ctx["config_path"].parent.resolve()):
-        raise ValueError("Campaign data must be separate from the installation directory")
+    target = checked_project_data_root(proj_root, new)
     target.mkdir(parents=True, exist_ok=True)
     for sub in ("campaigns", "characters", ".runtime"):
         (target / sub).mkdir(parents=True, exist_ok=True)
-    try:
-        rel = target.relative_to(proj_root)
-        stored = rel.as_posix() or "."
-    except ValueError:
-        stored = str(target)
+    stored = target.relative_to(proj_root).as_posix()
     _write_project_data_root(ctx, stored)
     print(f"Set project data_root={path_text(stored)}  (resolved: {path_text(target)})")
     print(f"Updated {path_text(ctx['config_path'])}")
 
 
 def _reset_project(ctx: dict) -> None:
+    checked_project_data_root(ctx["project_root"], "data")
     _write_project_data_root(ctx, "data")
     resolved = (ctx["project_root"].resolve() / "data").resolve()
     print(f"Reset project data_root=data  (resolved: {path_text(resolved)})")
     print(f"Updated {path_text(ctx['config_path'])}")
+
+
+def migrate_project(destination: str) -> None:
+    """Explicitly copy durable saves from the project's previous external data root."""
+    ctx = project_context()
+    if ctx is None:
+        raise ValueError("Select a project installation with --project")
+    project = ctx["project_root"].resolve()
+    target = checked_project_data_root(project, destination)
+    marker = ctx["config_path"]
+    with file_lock(marker.parent / ".agy-tabletop-gm.lock"):
+        config = read_project_config(marker)
+        source = (project / pathlib.Path(filesystem_name(config.get("data_root") or "data")).expanduser()).resolve()
+        receipt = target / ".agy-gm-migration.json"
+        if source == target and target.is_dir():
+            if receipt.exists() and read_json(receipt).get("project") == path_text(project):
+                receipt.unlink()
+            print(f"Project already uses {path_text(target)}")
+            return
+        if source.is_relative_to(project) or not source.is_dir():
+            raise ValueError("The project marker must identify an existing external save root")
+        identity = {"project": path_text(project), "source": path_text(source)}
+        if target.is_relative_to(source) or (target.exists() and not target.is_dir()):
+            raise ValueError("Choose an unused project destination outside the source")
+        if receipt.exists():
+            if read_json(receipt) != identity:
+                raise ValueError("This destination belongs to a different migration")
+        else:
+            if target.exists() and any(target.iterdir()):
+                raise ValueError("Choose an empty project destination")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+                staged = pathlib.Path(staging) / "data"
+                staged.mkdir()
+                for name in ("campaigns", "characters", ".name_registry.json", ".name_registry_config.json"):
+                    item = source / name
+                    if item.is_symlink() or (item.is_dir() and any(p.is_symlink() for p in item.rglob("*"))):
+                        raise ValueError(f"Resolve linked save files in {item} before migration")
+                    if item.is_dir():
+                        shutil.copytree(item, staged / name)
+                    elif item.is_file():
+                        shutil.copy2(item, staged / name)
+                write_json(staged / receipt.name, identity)
+                if target.exists():
+                    target.rmdir()
+                staged.rename(target)
+        config["data_root"] = path_text(target.relative_to(project).as_posix())
+        write_json(marker, config)
+        receipt.unlink()
+    print(f"Copied saves to {path_text(target)}; original saves remain at {path_text(source)}")
 
 
 def set_path(new: str, force_project: bool = False) -> None:
@@ -223,6 +270,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_parser("show", parents=[sub_shared])
     s = sub.add_parser("set", parents=[sub_shared])
     s.add_argument("path")
+    migrate = sub.add_parser("migrate", parents=[sub_shared], help="copy external campaign data into this project")
+    migrate.add_argument("path")
     sub.add_parser("reset", parents=[sub_shared])
     return p.parse_args(argv)
 
@@ -248,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
         force_proj = bool(proj_arg)
         if args.cmd == "set":
             set_path(args.path, force_project=force_proj)
+        elif args.cmd == "migrate":
+            migrate_project(args.path)
         elif args.cmd == "reset":
             reset(force_project=force_proj)
         else:

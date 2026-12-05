@@ -78,7 +78,7 @@ The right sidebar tracks each party member in real time:
 - **Spell slots** — filled pips per level; drain on use, refill on restore
 - **Conditions** — coloured pills (red = danger, amber = warn, blue = info, green = buff)
 - **Concentration** — purple italic label when active
-- **Timed effects** — green pills with live duration: `⧗ Web · 7 rnd` (rounds), `⧗ Disguise Self 1:45` (live countdown), `⧗ Hunter's Mark ∞` (indefinite)
+- **Timed effects** — green pills with remaining game time: `⧗ Web · 7 rnd` (rounds), `⧗ Disguise Self 1:45` (game time), `⧗ Hunter's Mark ∞` (indefinite)
 - **Combat turn order** — initiative tracker with current actor highlighted
 - **Factions** — party standings (Allied → Hostile)
 
@@ -86,32 +86,15 @@ Click any character's name to open the **full character sheet modal**: attacks, 
 
 ### Timed effects
 
-Effects are started and ended via `send.py` flags, bundled with narration:
+Use the campaign tracker for effects. It saves the same game time for every screen and for headless sessions. The sidebar reads the campaign's current effect values when it opens.
 
 ```bash
-# Start a round-based concentration spell
-python3 -B "<plugin-root>/scripts/gm.py" display/send.py --effect-start "Aldric:Web:10r:conc" --stat-slot-use "Aldric:2" << 'DNDEND'
-Aldric raises his hand and a thick curtain of webbing erupts across the corridor...
-DNDEND
-
-# Start a time-based effect (minutes — live countdown in sidebar)
-python3 -B "<plugin-root>/scripts/gm.py" display/send.py --effect-start "Mira:Disguise Self:1h" << 'DNDEND'
-Mira's features shift and blur, settling into an unfamiliar face.
-DNDEND
-
-# Narrative end (broken, dispelled, dropped)
-python3 -B "<plugin-root>/scripts/gm.py" display/send.py --effect-end "Aldric:Web" << 'DNDEND'
-The webs shred and fall as Aldric's concentration shatters under the blow.
-DNDEND
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect start "Mira" "Bless" 1m conc --source "Aldric" --mod "+1d4" --on attack,save
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect round 1
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" concentrate "Aldric" break
 ```
 
-**Duration formats:** `10r` (rounds, decremented server-side on turn advance), `60m` / `8h` (live browser countdown, auto-expires), `indef` (indefinite, cleared by `--effect-end` only).
-
-Append `:conc` to mark as concentration — sets the concentration field and clears any previous concentration spell.
-
-When a round-based effect expires naturally (reaches 0 on turn advance), the display shows an amber expiry block in the feed. Time-based effects expire when the browser countdown hits zero and call `POST /effects/expire` automatically.
-
-**Headless fallback:** if the display is not running, use `tracker.py effect start/end/tick` — effects persist in `tracker.json` and expiry warnings print to terminal.
+Advance the completed round once for all participants. Minutes spent exploring and calendar advances also count toward spell durations. Pausing play or opening another browser preserves the displayed time.
 
 ### Player input panel (autorun mode)
 

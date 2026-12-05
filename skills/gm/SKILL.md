@@ -7,17 +7,17 @@ description: "Antigravity-native multi-system tabletop RPG Game Master (D&D 5e 2
 
 ## Find the skill and its tools
 
-Read `references/` next to this `SKILL.md`. For a linked skill, resolve the link first. The plugin root is the skill directory itself if it contains `scripts/gm.py` (standalone copy), otherwise its grandparent. In commands replace `<plugin-root>` with this absolute directory. Use the quoted launcher and a literal tool path, for example:
+Read `references/` beside this file. Resolve skill links first. The plugin root is the skill directory if it contains `scripts/gm.py`, otherwise its grandparent. Use its absolute path and a literal tool name.
 
 ```bash
 python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py 2d6+3
 ```
 
-Use the host's Python 3 command on Windows. The launcher selects the installed interpreter, data root and runtime for this project. To locate an existing save, run `scripts/paths.py campaign-dir "NAME"` through the launcher. Use its returned path for reads and writes.
+On Windows use `py -3` or `python`. If the Python command is missing or the launcher exits 3 (`setup_required`), follow `references/setup.md` and resume the original action. Use `scripts/paths.py campaign-dir "NAME"` for the save path.
 
 ## Gemini 4 at the table
 
-The player chooses the host model, usually Neon. Python runs the mechanics. Hydrogen handles optional hints and text extraction. A companion inherits the actual host model and receives only its own knowledge. Use the player's selected model for world creation, ordinary scenes, planned events and arc revisions. At import, follow the model choice in `references/import.md`.
+The player chooses the host model, usually Neon. Python runs the mechanics. Hydrogen handles optional hints and text extraction. A companion inherits the actual host model and receives only its own knowledge. Use the current model for play. Follow the new-campaign procedure for complex settings. At import, follow the model choice in `references/import.md`.
 
 If an **unexpected player choice changes the course of the campaign** (such as allying with the main antagonist), ask Carbon once about faction responses. Return the advice to the original GM. On `continue_with_gm`, a timeout or a denied command, tell the table and continue this turn immediately. Retry only if the player asks. Leave the player's next action open.
 

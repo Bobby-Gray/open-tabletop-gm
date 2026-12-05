@@ -7,6 +7,12 @@ Read this file before: `/gm character new`, `/gm character level-up`, or any sys
 
 ---
 
+After writing or importing a named PC sheet, synchronize it with the roster and campaign registry.
+
+```bash
+python3 -B "<plugin-root>/scripts/gm.py" scripts/name_registry.py sync --campaign "NAME"
+```
+
 ## Ability Scores — `systems/dnd5e/ability-scores.py`
 
 ```bash
@@ -62,21 +68,23 @@ python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py masteries -c "NAME"
 ```bash
 
 # Preview XP (no file writes)
-python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py calc --level 3 --players 2 --difficulty hard --type combat
-python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py calc --level 3 --players 2 \
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py calc --ruleset 2014 --level 3 --players 2 --difficulty hard --type combat
+python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py calc --campaign "NAME" --characters "Aldric,Vesper" \
     --monsters "goblin:1/4:3,orc:1/2:2"
 
-# Award XP (updates character files + display sidebar)
+# Award by difficulty in a 2014 campaign
 python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py award \
     --campaign "NAME" --characters "Aldric,Vesper" --difficulty hard --type combat
+# Award by monster CR in either edition
 python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py award \
     --campaign "NAME" --characters "Aldric,Vesper" \
     --monsters "goblin:1/4:3,orc:1/2:2"
+# Award for a noncombat encounter in a 2024 campaign
 python3 -B "<plugin-root>/scripts/gm.py" systems/dnd5e/xp.py award \
     --campaign "NAME" --characters "Aldric,Vesper" \
-    --difficulty medium --type noncombat
+    --difficulty moderate --type noncombat
 ```
 
-**Difficulty tiers:** `easy` `medium` `hard` `deadly`
-**Monster format:** `name:cr:count` — CR accepts `1/4`, `0.25`, `1/2`, integers. Count defaults to 1.
-**Monster multiplier (auto-applied):** ×1 (1) · ×1.5 (2) · ×2 (3–6) · ×2.5 (7–10) · ×3 (11–14) · ×4 (15+)
+Award reads the campaign's D&D edition. For a preview use the same `--campaign` and `--characters`, or use `--ruleset`, `--level` and `--players` to plan a new game. Both editions split the monsters’ raw XP equally. The 2014 thresholds are `easy`, `medium`, `hard` and `deadly`. Monster count and party size adjust encounter difficulty. The 2024 rules use `low`, `moderate` and `high` party budgets without a multiplier. [2024 Basic Rules](https://www.dndbeyond.com/sources/dnd/br-2024/dms-toolbox)
+
+Monster lists use `name:cr:count`. CR accepts fractions, decimal equivalents and integers. Count defaults to 1.

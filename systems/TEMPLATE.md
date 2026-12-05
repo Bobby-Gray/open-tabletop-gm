@@ -80,7 +80,7 @@ during play and needs to be tracked turn-to-turn.
 
 <!--
 If your system has character creation scripts, document them here:
-  python3 systems/<your-system>/character.py [command]
+  python3 -B "<plugin-root>/scripts/gm.py" "systems/<your-system>/character.py" [command]
 -->
 
 ---

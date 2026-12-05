@@ -113,7 +113,7 @@ class InstallAgyTests(unittest.TestCase):
         if env:
             merged_env.update(env)
         return subprocess.run(
-            [sys.executable, str(INSTALLER), *args],
+            [sys.executable, str(INSTALLER), "--yes", *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -224,7 +224,7 @@ class InstallAgyTests(unittest.TestCase):
     def test_in_place_checkout_is_never_deleted(self):
         import importlib.util
 
-        spec = importlib.util.spec_from_file_location("install_agy_mod", INSTALLER)
+        spec = importlib.util.spec_from_file_location("install_agy_mod", INSTALLER.with_name("plugin_install.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 

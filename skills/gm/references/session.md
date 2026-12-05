@@ -17,18 +17,21 @@ Replace the quoted plugin root and example arguments with their actual values. K
 
    ```bash
    python3 -B "<plugin-root>/scripts/gm.py" scripts/autosave_checkpoint.py --bind "NAME" --session-id "CONVERSATION_ID"
-   python3 -B "<plugin-root>/scripts/gm.py" scripts/session_recap.py diff --campaign "NAME"
-   python3 -B "<plugin-root>/scripts/gm.py" scripts/session_recap.py begin --campaign "NAME"
+   python3 -B "<plugin-root>/scripts/gm.py" scripts/session_recap.py diff --campaign "NAME" --latest
+   python3 -B "<plugin-root>/scripts/gm.py" scripts/session_recap.py begin --campaign "NAME" --session-id "CONVERSATION_ID"
    ```
+
+   If the host supplies no ID, begin once with `--new-session` and keep the returned ID in this conversation for subsequent recap operations. Existing pre-upgrade openings can still be ended or discarded with the original unscoped CLI outside a host conversation.
 
 4. For display mode, read `scripts/startup.md` and register this campaign before pushing sidebar stats. If a graph exists, fetch local context with `scripts/gm_graph.py scene-context --campaign "NAME" --place "LOCATION" --present "NPC_IDS"`. Offer graph initialization on older saves. Give a short recap using the last completed changes and resume from the current decision.
 
 ## Save
 
-1. Check sheets for previously applied damage, items and XP. Write character changes, current situation, clock, quests, factions, NPCs and recent events. Preserve pinned facts. Summarize older events in the continuity archive and append the session entry once. Update the structured chapter pointer or dynamic beats where play advanced.
-2. Extract and persist relationships from the latest log entry.
+1. Run `--check core` through the launcher before changing any files. On exit 3 follow `references/setup.md`. Check sheets for previously applied damage, items and XP. Write character changes, current situation, clock, quests, factions, NPCs and recent events. Preserve pinned facts. Summarize older events in the continuity archive and append the session entry once. Update the structured chapter pointer or dynamic beats where play advanced.
+2. Sync the named characters and roster, then extract relationships from the latest entry. Use the same save sequence for Chinese logs. Canonical names, factual phrases such as 艾琳背叛了洛安。 and headings such as ## 第 3 场 support local extraction.
 
    ```bash
+   python3 -B "<plugin-root>/scripts/gm.py" scripts/name_registry.py sync --campaign "NAME"
    python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_graph.py extract --campaign "NAME" --last-session-only --deterministic --apply
    ```
 
@@ -36,9 +39,9 @@ Replace the quoted plugin root and example arguments with their actual values. K
 
 ## End, abandon and recap
 
-- **End** completes the save, updates the session count once, and records the delta with `scripts/session_recap.py end --campaign "NAME"`. Request a reflection from each previously spawned companion and write its journal. Verify the display tail if active. Then run the unbind command below.
-- **Abandon** asks the player to confirm discarding unsaved turns. On confirmation release the session binding and run `scripts/session_recap.py discard --campaign "NAME"` to remove its unfinished opening snapshot. The last completed recap stays available.
-- **Recap** uses `scripts/session_recap.py diff --campaign "NAME"` and the latest log entry. The same completed session can be viewed again without changing its snapshots.
+- **End** completes the save, updates the session count once, and records the delta with `scripts/session_recap.py end --campaign "NAME" --session-id "CONVERSATION_ID"`. Request a reflection from each connected companion. For companions voiced by the GM, update the journal from acknowledged events in this session. Verify the display tail if active. Then unbind the host conversation if it was bound.
+- **Abandon** asks the player to confirm discarding unsaved turns. On confirmation run `scripts/session_recap.py discard --campaign "NAME" --session-id "CONVERSATION_ID"`, then release its host binding.
+- **Recap** uses `scripts/session_recap.py diff --campaign "NAME" --session-id "CONVERSATION_ID"` for this conversation's most recently finished session. Use `--latest` for the last session finished anywhere in the campaign.
 
 ```bash
 python3 -B "<plugin-root>/scripts/gm.py" scripts/autosave_checkpoint.py --unbind --session-id "CONVERSATION_ID"

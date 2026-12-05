@@ -334,15 +334,13 @@ def _build_stats_payload(args) -> "dict | None":
         elif dur_str.endswith("m"):
             try:
                 effect["duration_type"]    = "minutes"
-                effect["duration_seconds"] = int(dur_str[:-1]) * 60
-                effect["started_at"]       = time.time()
+                effect["remaining_minutes"] = int(dur_str[:-1])
             except ValueError:
                 continue
         elif dur_str.endswith("h"):
             try:
                 effect["duration_type"]    = "hours"
-                effect["duration_seconds"] = int(dur_str[:-1]) * 3600
-                effect["started_at"]       = time.time()
+                effect["remaining_minutes"] = int(dur_str[:-1]) * 60
             except ValueError:
                 continue
         else:

@@ -96,10 +96,10 @@ D&D 5e. Each system's initiative stat goes in the combatant JSON under its own k
 
 # Timed effects (duration: 10r rounds, 60m minutes, 8h hours, indef)
 # Optional --mod / --on attach structured roll modifiers read by dice.py/combat.py --effects
-python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect start "NAME" "Bless" 10r conc --mod "+1d4" --on attack,save
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect start "TARGET" "Bless" 1m conc --source "CASTER" --mod "+1d4" --on attack,save
 python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect start "NAME" "Effect" indef
 python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect end   "NAME" "Effect"
-python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect tick  "NAME"   # call on actor's turn
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect round 1         # when every actor has finished round 1
 python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect advance 30m     # in-game time passed outside the calendar
 python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" rest long             # advance rest durations without calendar
 
@@ -126,13 +126,9 @@ python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" clear --al
 
 **When to run:** condition applied/removed; concentration begins/breaks; PC drops to 0 HP; each death save; end of encounter → `clear`.
 
-**Durations are in-game time.** A `60m` or `8h` effect counts down only when
-the story spends time: `calendar.py advance` and `calendar.py rest` advance it
-automatically (a long rest also ends concentration), and `effect advance <time>`
-covers time the calendar does not track. `clear` ends round-measured effects
-with the fight and leaves minute/hour effects running. Do **not** run `clear`
-for a rest — conditions with their own cure, and death saves, are not erased by
-sleeping.
+**Durations use game time.** After everyone acts, run `effect round N` with the completed round number. A D&D round spends 6 seconds, a BRP round 12. Repeating the number safely resumes play. Once numbered rounds begin, legacy per-actor ticks leave durations alone until encounter cleanup. Sidebar turn changes and breaks at the table spend no campaign time. For exploration, `effect advance 10m` spends ten additional minutes. `calendar.py advance` and `calendar.py rest` already spend their elapsed time on effects. Record each interval once. At encounter end, `clear` resets the round count and retains minute/hour effects.
+
+For each target of Bless or Bane, start the effect with the same `--source "CASTER"`. Omitting the source means the target is also the caster. Use `concentrate "CASTER" break` after a failed concentration save. Changing the caster's spell removes its old grants from all targets. `effect end "TARGET" "SPELL" --source "CASTER"` removes just that target's grant.
 
 ---
 

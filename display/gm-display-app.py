@@ -62,6 +62,7 @@ except Exception:
 
 import functools as _functools
 import script_ranges
+import tracker as _effect_tracker
 
 from paths import (
     campaign_dir as _campaign_dir,
@@ -1284,6 +1285,28 @@ def _persist_stats() -> None:
         path.write_text(data, encoding="utf-8")
 
 
+def _tracked_effects():
+    try:
+        campaign = pathlib.Path(CAMP_FILE).read_text(encoding="utf-8").strip()
+        if not campaign:
+            return {}
+        records = json.loads((_campaign_path(campaign) / "tracker.json").read_text(encoding="utf-8"))
+        return {key: ent for key, ent in records.items() if isinstance(ent, dict) and
+                (ent.get("effects_managed") or ent.get("effects") or ent.get("concentration"))}
+    except (OSError, ValueError):
+        return {}
+
+
+def _sync_effects(players, tracked):
+    for player in players:
+        ent = tracked.get(player.get("name", "").lower())
+        if ent is not None:
+            player["effects"] = ent.get("effects", [])
+            player["concentration"] = ent.get("concentration")
+        if "effects" in player:
+            player["effects"] = [_effect_tracker._migrate(e) for e in player["effects"]]
+
+
 def _load_stats(*, startup=False) -> None:
     global _expected_count
     path = _sidebar_path()
@@ -1296,6 +1319,7 @@ def _load_stats(*, startup=False) -> None:
     with _stats_lock:
         _current_stats.clear()
         _current_stats.update(data)
+        _sync_effects(_current_stats.get("players", []), _tracked_effects())
         _expected_count = max(1, len(data.get("players", [])))
 
 
@@ -1730,6 +1754,7 @@ def stats():
 
     _effect_expire_events: list[dict] = []
     with _stats_lock:
+        tracked = _tracked_effects()
         if "players" in data:
             # replace_players=true wipes the list first — used on campaign load
             if data.get("replace_players"):
@@ -1848,24 +1873,18 @@ def stats():
             actor = _set_turn_order(update, restoring=data.get("replace_players", False))
             if actor:
                 for p in _current_stats.get("players", []):
-                    if p.get("name", "").casefold() != actor:
+                    if p.get("name", "").casefold() != actor or p.get("name", "").lower() in tracked:
                         continue
-                    kept, expired = [], []
-                    for eff in p.get("effects", []):
-                        if eff.get("duration_type") == "rounds":
-                            eff = dict(eff)  # don't mutate in-place
-                            eff["duration_remaining"] = max(0, eff.get("duration_remaining", 1) - 1)
-                            if eff["duration_remaining"] <= 0:
-                                expired.append(eff)
-                            else:
-                                kept.append(eff)
-                        else:
-                            kept.append(eff)
-                    p["effects"] = kept
-                    for eff in expired:
+                    # Legacy display-only effects still accept actor-turn updates.
+                    # Tracker-managed actors receive their authoritative snapshot below.
+                    name = p["name"]
+                    seconds = _effect_tracker._round_seconds(_active_campaign_name()) if _active_campaign_name() else 6
+                    previous = {e["name"]: e for e in p.get("effects", [])}
+                    summary = _effect_tracker._spend_time({name.lower(): p}, {name.lower(): seconds},
+                                                         seconds, quiet=True)
+                    for _, spell in summary["expired"]:
+                        eff = previous[spell]
                         was_conc = eff.get("concentration", False)
-                        if was_conc and (p.get("concentration") or "").lower() == eff["name"].lower():
-                            p["concentration"] = None
                         _effect_expire_events.append({
                             "owner": p["name"],
                             "name": eff["name"],
@@ -1895,6 +1914,7 @@ def stats():
         if "quests" in data:
             _current_stats["quests"] = data["quests"]
 
+        _sync_effects(_current_stats.get("players", []), tracked)
         current = dict(_current_stats)
 
     # autorun_waiting / autorun_cycle — display-only signals, not stored in stats
@@ -1950,46 +1970,6 @@ def stats():
         players = _current_stats.get("players", [])
     _expected_count = max(1, len(players))
 
-    return "", 204
-
-
-@app.route("/effects/expire", methods=["POST"])
-def effects_expire():
-    """Called by browser when a time-based effect countdown reaches zero.
-    Removes the effect from stats, clears concentration if applicable,
-    and broadcasts effect_expired to all connected clients.
-    """
-    if not _token_ok():
-        return "Forbidden", 403
-    data  = request.get_json(silent=True) or {}
-    owner = data.get("owner", "").strip()
-    name  = data.get("name", "").strip()
-    if not owner or not name:
-        return "", 400
-
-    expire_evt = None
-    with _stats_lock:
-        for p in _current_stats.get("players", []):
-            if p.get("name", "").lower() != owner.lower():
-                continue
-            was_conc   = False
-            new_effects = []
-            for e in p.get("effects", []):
-                if e.get("name", "").lower() == name.lower():
-                    was_conc = e.get("concentration", False)
-                    if was_conc and p.get("concentration", "").lower() == name.lower():
-                        p["concentration"] = None
-                else:
-                    new_effects.append(e)
-            p["effects"] = new_effects
-            expire_evt = {"owner": p["name"], "name": name, "was_concentration": was_conc}
-            break
-        current = dict(_current_stats)
-
-    if expire_evt:
-        _broadcast({"effect_expired": expire_evt})
-    _broadcast({"stats": current})
-    _persist_stats()
     return "", 204
 
 

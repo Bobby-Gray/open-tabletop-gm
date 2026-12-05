@@ -28,7 +28,7 @@ class CjkFirstNameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             camp = pathlib.Path(td)
             (camp / "npcs.md").write_text("| 名字 | 备注 |\n|---|---|\n| 林默 | 掌柜 |\n", encoding="utf-8")
-            self.assertEqual(nr._scan_campaign_npcs(camp), ["林默"])
+            self.assertEqual(nr.campaign_npc_names(camp), ["林默"])
 
 
 class AllClashesTests(unittest.TestCase):

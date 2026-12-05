@@ -174,6 +174,8 @@ def _project_from_dotdir_chain(raw_path: str) -> tuple[pathlib.Path, pathlib.Pat
 
 
 def _build_project_context(project_root: pathlib.Path, cfg_path: pathlib.Path) -> dict:
+    if not cfg_path.resolve().is_relative_to(project_root.resolve()):
+        raise ValueError(f"Project installation path leaves its workspace: {path_text(cfg_path)}")
     cfg = read_project_config(cfg_path)
     raw_data = str(cfg.get("data_root", "") or "data").strip() or "data"
     data_path = pathlib.Path(filesystem_name(raw_data)).expanduser()
@@ -229,14 +231,56 @@ def is_project_mode() -> bool:
     return project_context() is not None
 
 
+def checked_project_data_root(project_root: pathlib.Path, raw: str | pathlib.Path) -> pathlib.Path:
+    """Resolve a project data folder, including links, before using or creating it."""
+    project = project_root.resolve()
+    target = (project / pathlib.Path(filesystem_name(os.fspath(raw))).expanduser()).resolve()
+    if (target == project or not target.is_relative_to(project)
+            or target.relative_to(project).parts[0].casefold() in AGENT_DOTDIRS):
+        raise ValueError(f"Project data must be in a game folder inside {path_text(project)}: {path_text(target)}. "
+                         "For an existing external save root use path_config.py migrate <new-local-folder> "
+                         "to copy saves, or set <local-folder> to start fresh.")
+    for name in ("campaigns", "characters", ".runtime", "rules", ".name_registry.json",
+                 ".name_registry.lock", ".name_registry_config.json"):
+        if not (target / name).resolve().is_relative_to(target):
+            raise ValueError(f"Project data link leaves its data root: {path_text(target / name)}")
+    return target
+
+
+def _check_project_tree(directory: pathlib.Path, boundary: pathlib.Path) -> None:
+    """Check directory entries without opening campaign text, assets, or cached book chunks."""
+    first = directory.resolve()
+    if not first.is_relative_to(boundary):
+        raise ValueError(f"Project data link leaves its data root: {path_text(directory)}")
+    if not first.is_dir():
+        return
+    pending = [first]
+    seen = set()
+    while pending:
+        parent = pending.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    dest = pathlib.Path(entry.path).resolve()
+                    if not dest.is_relative_to(boundary):
+                        raise ValueError(f"Project data link leaves its data root: {path_text(entry.path)}")
+                    if dest.is_dir():
+                        pending.append(dest)
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(pathlib.Path(entry.path))
+
+
 def _root() -> pathlib.Path:
     """Return the configured data root, expanded and absolute."""
     explicit = os.environ.get("AGY_GM_DATA_OVERRIDE", "").strip()
-    if explicit:
-        return pathlib.Path(explicit).expanduser().resolve()
     ctx = project_context()
     if ctx is not None:
-        return ctx["data_root"]
+        return checked_project_data_root(ctx["project_root"], explicit or ctx["data_root"])
+    if explicit:
+        return pathlib.Path(explicit).expanduser().resolve()
     raw = _custom_root_raw()
     return pathlib.Path(raw).expanduser().resolve() if raw else _default_root()
 
@@ -248,6 +292,8 @@ def child_env() -> dict[str, str]:
     ctx = project_context()
     if ctx is not None:
         env["AGY_GM_WORKSPACE"] = str(ctx["project_root"])
+        if env.get("AGY_GM_DATA_OVERRIDE"):
+            checked_project_data_root(ctx["project_root"], env["AGY_GM_DATA_OVERRIDE"])
     return env
 
 
@@ -302,8 +348,11 @@ def runtime_dir(*, use_data_override: bool = True) -> pathlib.Path:
             # Keep the conversation index in its normal configured location.
             ctx = project_context()
             raw = _custom_root_raw()
-            root = ctx["data_root"] if ctx else (pathlib.Path(raw).expanduser().resolve() if raw else _default_root())
+            root = (checked_project_data_root(ctx["project_root"], ctx["data_root"]) if ctx else
+                    (pathlib.Path(raw).expanduser().resolve() if raw else _default_root()))
         d = root / ".runtime"
+        if is_project_mode():
+            _check_project_tree(d, root)
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -322,8 +371,12 @@ def characters_dir() -> pathlib.Path:
     Falls back to ~/open-tabletop-gm/characters only when no custom root is
     configured, the new default does not exist yet, and the legacy dir exists.
     """
-    primary = _root() / "characters"
-    if _custom_root_raw() or is_project_mode() or primary.exists():
+    root = _root()
+    primary = root / "characters"
+    if is_project_mode():
+        _check_project_tree(primary, root)
+        return primary
+    if _custom_root_raw() or os.environ.get("AGY_GM_DATA_OVERRIDE") or primary.exists():
         return primary
     legacy = _legacy_default_root() / "characters"
     if legacy.exists():
@@ -341,9 +394,16 @@ def _campaign_roots() -> list[pathlib.Path]:
 
 def list_campaigns() -> list[pathlib.Path]:
     """List each valid save, including both locations of a duplicate global name."""
-    return sorted((p for root in _campaign_roots() if root.is_dir()
-                   for p in root.iterdir() if (p / "state.md").is_file()),
-                  key=lambda p: p.name.casefold())
+    scoped = is_project_mode()
+    result = []
+    for root in _campaign_roots():
+        if root.is_dir():
+            for p in root.iterdir():
+                if scoped:
+                    _check_project_tree(p, root.resolve())
+                if (p / "state.md").is_file():
+                    result.append(p)
+    return sorted(result, key=lambda p: p.name.casefold())
 
 
 def validate_name(name: str) -> str:
@@ -379,6 +439,9 @@ def find_campaign(name: str) -> pathlib.Path:
     validate_name(name)
     component = filesystem_name(name)
     candidates = [root / component for root in _campaign_roots()]
+    if is_project_mode():
+        candidate = candidates[0]
+        _check_project_tree(candidate, candidate.parent.resolve())
     saves = [p for p in candidates if (p / "state.md").is_file()]
     if len(saves) > 1:
         print(f"[paths] Multiple saves named {_display_path(name)!r}. Using {_display_path(saves[0])}. "
@@ -485,7 +548,11 @@ def system_data_path(system: str, version: str = "", filename: str = "") -> path
     if not system or any(p in (".", "..") or "/" in p or "\\" in p or ":" in p
                          for p in (system, version, filename)):
         raise ValueError("System, edition and filename must be individual path components")
-    return _root() / "rules" / system / version / filename
+    root = _root()
+    path = root / "rules" / system / version / filename
+    if is_project_mode() and not path.resolve().is_relative_to(root):
+        raise ValueError(f"Rule cache link leaves this project: {path_text(path)}")
+    return path
 
 
 # ── CLI passthrough ───────────────────────────────────────────────────────

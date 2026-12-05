@@ -33,6 +33,7 @@ import datetime
 import argparse
 import subprocess
 import pathlib
+from fractions import Fraction
 
 # ── Difficulty thresholds — XP per character per level (Easy/Medium/Hard/Deadly) ──
 # Source: D&D 5e DMG encounter difficulty table.
@@ -60,6 +61,18 @@ XP_THRESHOLDS: dict[int, tuple[int, int, int, int]] = {
     20: (2800,  5700,  8500,  12700),
 }
 
+# D&D Beyond Basic Rules (2024), DM's Toolbox, "XP Budget per Character".
+# These are upper budgets. 2014 uses minimum difficulty thresholds.
+XP_BUDGETS_2024 = {
+    1: (50, 75, 100), 2: (100, 150, 200), 3: (150, 225, 400),
+    4: (250, 375, 500), 5: (500, 750, 1100), 6: (600, 1000, 1400),
+    7: (750, 1300, 1700), 8: (1000, 1700, 2100), 9: (1300, 2000, 2600),
+    10: (1600, 2300, 3100), 11: (1900, 2900, 4100), 12: (2200, 3700, 4700),
+    13: (2600, 4200, 5400), 14: (2900, 4900, 6200), 15: (3300, 5400, 7800),
+    16: (3800, 6100, 9800), 17: (4500, 7200, 11700), 18: (5000, 8700, 14200),
+    19: (5500, 10700, 17200), 20: (6400, 13200, 22000),
+}
+
 # ── XP by CR ─────────────────────────────────────────────────────────────────
 CR_XP: dict[str, int] = {
     "0":   10,    "1/8": 25,    "1/4": 50,    "1/2": 100,
@@ -75,14 +88,8 @@ CR_XP: dict[str, int] = {
 
 # ── Monster count → XP multiplier ─────────────────────────────────────────────
 # Applied to total monster XP to reflect action economy advantage of groups.
-MONSTER_MULTIPLIERS: list[tuple[int, float]] = [
-    (1,   1.0),
-    (2,   1.5),
-    (6,   2.0),
-    (10,  2.5),
-    (14,  3.0),
-    (999, 4.0),
-]
+MONSTER_MULTIPLIERS = (0.5, 1, 1.5, 2, 2.5, 3, 4, 5)
+MONSTER_COUNTS = (1, 2, 6, 10, 14)
 
 # ── Total XP required to reach each level ────────────────────────────────────
 LEVEL_XP: dict[int, int] = {
@@ -92,7 +99,7 @@ LEVEL_XP: dict[int, int] = {
     16: 195000, 17: 225000,18: 265000,19: 305000, 20: 355000,
 }
 
-DIFF_IDX: dict[str, int] = {"easy": 0, "medium": 1, "hard": 2, "deadly": 3}
+TIERS = {"2014": ("easy", "medium", "hard", "deadly"), "2024": ("low", "moderate", "high")}
 
 # ── Path resolution ───────────────────────────────────────────────────────────
 # Script lives at <skill-base>/systems/dnd5e/xp.py
@@ -100,72 +107,69 @@ _SKILL_BASE   = pathlib.Path(__file__).parent.parent.parent
 _SCRIPTS_DIR  = _SKILL_BASE / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
-from paths import child_env, find_campaign
+from gm import file_lock
+from name_registry import lookup as registry_lookup
+from paths import child_env, filesystem_name, find_campaign, validate_name, write_bytes_atomic
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from srd_cache import edition
 
 DISPLAY_SCRIPT = _SKILL_BASE / "display" / "push_stats.py"
 
 
 # ── Table helpers ─────────────────────────────────────────────────────────────
 
-def _normalise_cr(s: str) -> str:
-    s = s.strip()
-    try:
-        f = float(s)
-        if abs(f - 0.125) < 0.001: return "1/8"
-        if abs(f - 0.25)  < 0.001: return "1/4"
-        if abs(f - 0.5)   < 0.001: return "1/2"
-        return str(int(round(f)))
-    except ValueError:
-        pass
-    return s
+def _parse_monsters(value: str):
+    monsters = []
+    for entry in value.split(","):
+        fields = [field.strip() for field in entry.split(":")]
+        if len(fields) not in (2, 3) or not fields[0]:
+            raise ValueError(f"Invalid monster entry {entry!r}. Use name:cr[:count].")
+        name, cr = fields[:2]
+        try:
+            cr = str(Fraction(cr))
+        except (ValueError, ZeroDivisionError):
+            raise ValueError(f"Unknown CR {cr!r} for {name}") from None
+        if cr not in CR_XP:
+            raise ValueError(f"Unknown CR {cr!r} for {name}")
+        count = int(fields[2]) if len(fields) == 3 else 1
+        if count < 1:
+            raise ValueError(f"Monster count for {name} must be positive")
+        monsters.append((name, cr, count))
+    return monsters
 
 
-def _monster_multiplier(count: int) -> float:
-    for threshold, mult in MONSTER_MULTIPLIERS:
-        if count <= threshold:
-            return mult
-    return 4.0
-
-
-def _parse_monsters(s: str) -> list[tuple[str, str, int]]:
-    result = []
-    for entry in s.split(","):
-        parts = [p.strip() for p in entry.strip().split(":")]
-        if len(parts) == 2:
-            name, cr_raw, count = parts[0], parts[1], 1
-        elif len(parts) == 3:
-            name, cr_raw, count = parts[0], parts[1], int(parts[2])
+def _encounter(args, levels: list[int]) -> tuple[str, int]:
+    rules = edition(getattr(args, "campaign", None), getattr(args, "ruleset", None))
+    if not levels or any(lvl not in XP_THRESHOLDS for lvl in levels):
+        raise ValueError("Provide at least one character of level 1–20")
+    players = len(levels)
+    tiers = TIERS[rules]
+    table = XP_BUDGETS_2024 if rules == "2024" else XP_THRESHOLDS
+    budgets = [sum(column) for column in zip(*(table[level] for level in levels))]
+    if args.monsters:
+        monsters = _parse_monsters(args.monsters)
+        raw = sum(CR_XP[cr] * count for _, cr, count in monsters)
+        if rules == "2014":
+            count = sum(n for _, _, n in monsters)
+            bracket = 1 + sum(count > limit for limit in MONSTER_COUNTS)
+            multiplier = MONSTER_MULTIPLIERS[bracket + (players < 3) - (players >= 6)]
+            adjusted = raw * multiplier
+            difficulty = next((tier for tier, floor in reversed(list(zip(tiers, budgets)))
+                               if adjusted >= floor), "trivial")
+            print(f"  Raw {raw:,} × {multiplier:g} = Adjusted {adjusted:,} (difficulty only)")
         else:
-            print(f"  Warning: skipping malformed entry '{entry.strip()}'", file=sys.stderr)
-            continue
-        cr_key = _normalise_cr(cr_raw)
-        if cr_key not in CR_XP:
-            print(f"  Warning: unknown CR '{cr_raw}' for '{name}' — skipping", file=sys.stderr)
-            continue
-        result.append((name, cr_key, count))
-    return result
-
-
-def _calc_monster_xp(monsters: list[tuple[str, str, int]]) -> tuple[int, float, int]:
-    raw  = sum(CR_XP[cr] * cnt for _, cr, cnt in monsters)
-    n    = sum(cnt for _, _, cnt in monsters)
-    mult = _monster_multiplier(n)
-    return raw, mult, int(raw * mult)
-
-
-def _classify(adj_per_player: int, level: int) -> str:
-    t = XP_THRESHOLDS.get(level, XP_THRESHOLDS[20])
-    if adj_per_player >= t[3]: return "deadly"
-    if adj_per_player >= t[2]: return "hard"
-    if adj_per_player >= t[1]: return "medium"
-    if adj_per_player >= t[0]: return "easy"
-    return "trivial"
-
-
-def _xp_per_player(difficulty: str, level: int) -> int:
-    t   = XP_THRESHOLDS.get(level, XP_THRESHOLDS[20])
-    idx = DIFF_IDX.get(difficulty.lower(), 1)
-    return t[idx]
+            difficulty = next((tier for tier, ceiling in zip(tiers, budgets) if raw <= ceiling),
+                              "above high")
+            print(f"  Raw {raw:,} XP against party budgets " +
+                  ", ".join(f"{tier} {budget:,}" for tier, budget in zip(tiers, budgets)))
+        share = raw // players
+    else:
+        difficulty = args.difficulty
+        if difficulty not in tiers:
+            raise ValueError(f"Choose a D&D {rules} difficulty ({', '.join(tiers)}) or use --monsters")
+        share = budgets[tiers.index(difficulty)] // players
+    print(f"  D&D {rules} | Difficulty: {difficulty.upper()} | Per player: {share:,} XP")
+    return difficulty, share
 
 
 def _next_level_xp(level: int) -> int:
@@ -174,19 +178,24 @@ def _next_level_xp(level: int) -> int:
 
 # ── Character file I/O ────────────────────────────────────────────────────────
 
-def _find_char_path(campaign: str, name: str) -> pathlib.Path:
+def _find_char_path(campaign: str, name: str, *, include_retired=False) -> pathlib.Path:
     char_dir = find_campaign(campaign) / "characters"
-    exact = char_dir / f"{name.lower()}.md"
-    if exact.exists():
-        return exact
-    if char_dir.exists():
-        for p in char_dir.glob("*.md"):
-            if p.stem.lower() == name.lower():
-                return p
-    raise FileNotFoundError(
-        f"Character file not found for '{name}' in campaign '{campaign}'.\n"
-        f"  Expected: {char_dir / (name.lower() + '.md')}"
-    )
+    validate_name(name)
+    for folder in (char_dir, char_dir / "retired") if include_retired else (char_dir,):
+        exact = folder / filesystem_name(name.lower() + ".md")
+        if exact.is_file():
+            return exact
+        sheets = sorted(folder.glob("*.md"))
+        for path in sheets:
+            if path.stem.casefold() == filesystem_name(name).casefold():
+                return path
+        # Renames and custom sheets can use a slug rather than the character's name.
+        for path in sheets:
+            heading = re.search(r"^#[ \t]+(.+)$", path.read_text(encoding="utf-8-sig"), re.MULTILINE)
+            if heading and heading[1].strip().casefold() == name.casefold():
+                return path
+    raise FileNotFoundError(f"Character sheet for {name!r} not found in {char_dir}")
+
 
 
 def _read_char(path: pathlib.Path) -> tuple[int, int]:
@@ -229,7 +238,8 @@ def _write_xp(path: pathlib.Path, new_xp: int, current_level: int) -> bool:
             f"{new_xp} XP was NOT written",
             file=sys.stderr,
         )
-    path.write_text(updated, encoding="utf-8")
+    if hits:
+        write_bytes_atomic(path, updated.encode("utf-8"))
     return leveled
 
 
@@ -246,32 +256,16 @@ def _push_display(name: str, new_xp: int, current_level: int) -> None:
 # ── Subcommands ───────────────────────────────────────────────────────────────
 
 def cmd_calc(args: argparse.Namespace) -> None:
-    level, players = args.level, args.players
-
-    if args.monsters:
-        monsters = _parse_monsters(args.monsters)
-        if not monsters:
-            print("No valid monsters parsed.", file=sys.stderr); sys.exit(1)
-        raw, mult, adj = _calc_monster_xp(monsters)
-        n          = sum(c for _, _, c in monsters)
-        per_player = adj // players
-        diff       = _classify(per_player, level)
-
-        print(f"\n  Combat — CR-based ({n} monsters, ×{mult})")
-        for name, cr, count in monsters:
-            print(f"    {count}× {name} (CR {cr}): {CR_XP[cr] * count:,} XP")
-        print(f"\n  Raw {raw:,} × {mult} = Adjusted {adj:,}")
-        print(f"  Difficulty:  {diff.upper()}  (Level {level} party of {players})")
-        print(f"  Per player:  {per_player:,} XP")
-
-    elif args.difficulty:
-        per_player = _xp_per_player(args.difficulty, level)
-        enc_type   = (args.type or "combat").upper()
-        print(f"\n  {args.difficulty.upper()} {enc_type} — Level {level} party of {players}")
-        print(f"  Per player:  {per_player:,} XP  |  Total: {per_player * players:,} XP")
-
+    if args.characters:
+        if not args.campaign:
+            raise ValueError("Previewing character sheets requires --campaign")
+        levels = [_read_char(_find_char_path(args.campaign, name.strip()))[1]
+                  for name in args.characters.split(",")]
     else:
-        print("Provide --difficulty or --monsters.", file=sys.stderr); sys.exit(1)
+        if args.players < 1:
+            raise ValueError("--players must be positive")
+        levels = [args.level] * args.players
+    _encounter(args, levels)
 
 
 # ─── Award ledger ─────────────────────────────────────────────────────────────
@@ -330,6 +324,25 @@ def _read_ledger(campaign: str) -> list:
     return rows
 
 
+def _ledger_character(campaign, name):
+    """Resolve the recorded spelling through this campaign's rename history."""
+    seen = set()
+    while name not in seen:
+        seen.add(name)
+        entry = registry_lookup(name)
+        if not entry:
+            break
+        canonical = entry["name"]
+        if campaign in entry.get("currently_active_in", []):
+            return canonical
+        event = next((r for r in reversed(entry.get("retired_from", []))
+                      if r["campaign"] == campaign), {})
+        if not event.get("replaced_by"):
+            return canonical
+        name = event["replaced_by"]
+    return name
+
+
 def cmd_check(args: argparse.Namespace) -> None:
     """Reconcile the ledger against the sheets and report drift.
 
@@ -347,8 +360,10 @@ def cmd_check(args: argparse.Namespace) -> None:
         return
 
     by_char = {}
-    for r in rows:
-        by_char.setdefault(r.get("character", "?"), []).append(r)
+    names = {row.get("character", "?") for row in rows}
+    canonical = {name: _ledger_character(campaign, name) for name in names}
+    for row in rows:
+        by_char.setdefault(canonical[row.get("character", "?")], []).append(row)
 
     print(f"\n  XP ledger — {campaign}  ({len(rows)} awards recorded)\n")
     drift = 0
@@ -356,7 +371,7 @@ def cmd_check(args: argparse.Namespace) -> None:
         last = entries[-1]
         expected = last.get("total_after")
         try:
-            actual, _level = _read_char(_find_char_path(campaign, name))
+            actual, _level = _read_char(_find_char_path(campaign, name, include_retired=True))
         except (FileNotFoundError, ValueError):
             print(f"    {name:<16} ledger says {expected}, no character file")
             drift += 1
@@ -382,6 +397,8 @@ def cmd_check(args: argparse.Namespace) -> None:
 def cmd_award(args: argparse.Namespace) -> None:
     campaign   = args.campaign
     char_names = [c.strip() for c in args.characters.split(",")]
+    if len({name.lower() for name in char_names}) != len(char_names):
+        raise ValueError("Each character may appear only once per award")
     enc_type   = (args.type or ("combat" if args.monsters else "noncombat")).lower()
 
     chars = []
@@ -390,44 +407,24 @@ def cmd_award(args: argparse.Namespace) -> None:
             path = _find_char_path(campaign, name)
         except FileNotFoundError as e:
             print(f"  Error: {e}", file=sys.stderr); sys.exit(1)
+        if not re.search(r"\*\*XP:\*\*\s*(?:\d+)?\s*/\s*\d+", path.read_text(encoding="utf-8")):
+            raise ValueError(f"No writable XP field in {path.name}")
+        if any(c["path"].samefile(path) for c in chars):
+            raise ValueError(f"Party contains the same sheet twice: {path.name}")
         xp, level = _read_char(path)
         chars.append({"name": name, "xp": xp, "level": level, "path": path})
 
-    avg_level  = round(sum(c["level"] for c in chars) / len(chars))
-    players    = len(chars)
-
-    if args.monsters:
-        monsters   = _parse_monsters(args.monsters)
-        if not monsters:
-            print("No valid monsters parsed.", file=sys.stderr); sys.exit(1)
-        raw, mult, adj = _calc_monster_xp(monsters)
-        n          = sum(c for _, _, c in monsters)
-        per_player = adj // players
-        diff       = _classify(per_player, avg_level)
-
-        print(f"\n  Combat — CR-based  [{n} monsters, ×{mult}]")
-        for name, cr, count in monsters:
-            print(f"    {count}× {name} (CR {cr}): {CR_XP[cr] * count:,} XP")
-        print(f"  Raw {raw:,} × {mult} = Adjusted {adj:,} | {diff.upper()} | Per player: {per_player:,} XP")
-
-    else:
-        if not args.difficulty:
-            print("Provide --difficulty or --monsters.", file=sys.stderr); sys.exit(1)
-        diff       = args.difficulty.lower()
-        per_player = _xp_per_player(diff, avg_level)
-        type_label = f" [{enc_type}]" if enc_type == "noncombat" else ""
-        print(f"\n  {diff.upper()} {enc_type.upper()}{type_label} — Level {avg_level} party of {players}")
-        print(f"  Per player: {per_player:,} XP")
+    diff, per_player = _encounter(args, [c["level"] for c in chars])
 
     print()
     any_levelup = False
-    _ledger_entries = []
     for c in chars:
         new_xp  = c["xp"] + per_player
         leveled = _write_xp(c["path"], new_xp, c["level"])
+        # Each recorded row corresponds to a sheet that has already landed.
+        _record_award(campaign, [{"name": c["name"], "awarded": per_player,
+                                  "total_after": new_xp}], note=f"{diff} {enc_type}")
         _push_display(c["name"], new_xp, c["level"])
-        _ledger_entries.append({"name": c["name"], "awarded": per_player,
-                                "total_after": new_xp})
 
         next_lvl  = _next_level_xp(c["level"])
         remaining = max(0, next_lvl - new_xp)
@@ -443,9 +440,6 @@ def cmd_award(args: argparse.Namespace) -> None:
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
-    # Recorded AFTER the sheets are written, so the ledger never claims an
-    # award that did not land.
-    _record_award(campaign, _ledger_entries, note=f"{diff} {enc_type}")
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -458,16 +452,19 @@ def main() -> None:
     calc_p = sub.add_parser("calc", help="Preview XP — no files modified")
     calc_p.add_argument("--level",      type=int, default=1,  metavar="N")
     calc_p.add_argument("--players",    type=int, default=4,  metavar="N")
-    calc_p.add_argument("--difficulty", choices=["easy", "medium", "hard", "deadly"])
+    calc_p.add_argument("-c", "--campaign", help="Use this campaign's ruleset")
+    calc_p.add_argument("--ruleset", choices=TIERS, help="Preview using this edition")
+    calc_p.add_argument("--characters", help="Preview using the named campaign sheets")
+    calc_p.add_argument("--difficulty", choices=TIERS["2014"] + TIERS["2024"])
     calc_p.add_argument("--type",       choices=["combat", "noncombat"], default="combat")
     calc_p.add_argument("--monsters",   metavar="LIST",
                         help="name:cr:count,... e.g. 'goblin:1/4:3,orc:1/2:2'")
 
     award_p = sub.add_parser("award", help="Award XP — updates character files and display")
-    award_p.add_argument("--campaign",   required=True, metavar="NAME")
+    award_p.add_argument("-c", "--campaign",   required=True, metavar="NAME")
     award_p.add_argument("--characters", required=True, metavar="NAMES",
                          help="Comma-separated names matching campaign character files")
-    award_p.add_argument("--difficulty", choices=["easy", "medium", "hard", "deadly"])
+    award_p.add_argument("--difficulty", choices=TIERS["2014"] + TIERS["2024"])
     award_p.add_argument("--type",       choices=["combat", "noncombat"])
     award_p.add_argument("--monsters",   metavar="LIST",
                          help="name:cr:count,... for exact CR-based calculation")
@@ -477,11 +474,22 @@ def main() -> None:
     check_p.add_argument("--campaign", required=True, metavar="NAME")
 
     args = parser.parse_args()
-    if   args.command == "calc":  cmd_calc(args)
-    elif args.command == "award": cmd_award(args)
-    elif args.command == "check": cmd_check(args)
-    else:
-        parser.print_help()
+    try:
+        if args.command == "calc":
+            cmd_calc(args)
+        elif args.command == "award":
+            with file_lock(_ledger_path(args.campaign).with_suffix(".lock")):
+                cmd_award(args)
+        elif args.command == "check":
+            if _ledger_path(args.campaign).is_file():
+                with file_lock(_ledger_path(args.campaign).with_suffix(".lock")):
+                    cmd_check(args)
+            else:
+                cmd_check(args)
+        else:
+            parser.print_help()
+    except (ValueError, OSError) as exc:
+        parser.exit(2, f"xp.py: {exc}\n")
 
 
 if __name__ == "__main__":

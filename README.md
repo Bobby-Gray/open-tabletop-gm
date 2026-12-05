@@ -15,7 +15,7 @@ D&D 5e (`2014` SRD 5.1 & `2024` SRD 5.2 with Weapon Mastery) ships alongside PF2
 ## What It Brings
 
 - <img src="docs/icons/scroll.png" height="18"> **Persistent plain-Markdown campaigns** — state, world, NPCs, character sheets, `## Pinned Facts`, `## Live State Flags`, and Lazy-Corpus `source/<id>.md` chapters survive across sessions under `~/agy-tabletop-gm/` (or `<project>/data/` in `--project` installs).
-- <img src="docs/icons/dagger.png" height="18"> **Zero-hallucination Python toolchain** — dice, system-specific initiative & combat resolution, weapon mastery (`dnd5e 2024`), structured effect modifiers (`--mod`/`--on`/`--effects`), rests & calendar, SRD lookup, deterministic `session_recap.py`, rollable `oracle.py`, and cross-campaign `name_registry.py` (with CJK/Hangul honorific scanning & first-name clash detection).
+- <img src="docs/icons/dagger.png" height="18"> **Python-resolved dice and mechanics** — dice, system-specific initiative & combat resolution, weapon mastery (`dnd5e 2024`), structured effect modifiers (`--mod`/`--on`/`--effects`), rests & calendar, SRD lookup, deterministic `session_recap.py`, rollable `oracle.py`, and cross-campaign `name_registry.py` (with CJK/Hangul honorific scanning & first-name clash detection).
 - <img src="docs/icons/crystal_ball.png" height="18"> **Cinematic display companion** — optional Flask web app (`display/`) with live stat sidebar, scene detection, animated sky canvas, inline dice badges, multi-script TTS (`docs/SKILL-tts.md`), LAN player queue, and headless fail-quiet behavior when stopped.
 - <img src="docs/icons/dragon.png" height="18"> **Four game systems out of the box** — `dnd5e` (`2014`/`2024`), `pf2e` (ORC), `brp`, and `cwn`, each with its own `system.md` rules layer and display sidebar manifest (`ui.json`).
 - <img src="docs/icons/spellbook.png" height="18"> **Campaign relationship graph** — temporal typed-edge graph (`gm_graph.py`) with auto-pulled `scene-context`, deterministic `--apply` extraction, and corrupt-file backup guards.
@@ -61,7 +61,9 @@ python3 -B scripts/install_agy.py --doctor --project "/path/to/my campaign"
 
 Use `--doctor` alone to inspect the global installation. Developers can pass `--link` to install a link to their checkout. Links depend on the checkout remaining available. For hosts using standalone skills, `--mode skill --copy` installs the entry, its references, and command scripts. Full plugins also include the native companion agent and continuity hooks.
 
-Packagers can run `python3 -B scripts/install_agy.py --release-dir "/path/to/clean release"`. From the resulting directory, run `agy plugin install .`. A raw native installation prepares PyYAML on its first graph extraction. The installer reuses the dedicated environment, prefers uv, and falls back to Python venv and pip. Display startup adds Flask and flask-cors to that environment. The optional PDF reader can be prepared with `python3 -B "/path/to/installed/plugin/scripts/gm.py" --prepare pdf`.
+The installer uses the Python 3.10–3.x interpreter that launched it when possible. Otherwise it checks locally installed uv-managed Pythons, then the system (including the Windows `py` launcher). It shows the version, executable, scope, environment path and packages before asking for confirmation. Use `--yes` to approve an unattended installation. The global environment lives under the global data root at `.runtime/venv`; a project's environment lives at `.agents/agy-gm-env`.
+
+Packagers can run `python3 -B scripts/install_agy.py --release-dir "/path/to/clean release"`, then run `agy plugin install .` in the release directory. With this native route, open `/gm` immediately. The first feature that needs a package asks for permission inside AGY, prepares the environment, and continues your request. Core saves and D&D use PyYAML, the display uses Flask and flask-cors, and Word uses python-docx. A PDF can use an existing `pdftotext` or the optional PyMuPDF reader.
 
 ### 3. Play
 
@@ -99,7 +101,7 @@ agy-tabletop-gm/
   docs/AGY-GUIDE.md                   # Antigravity architecture, install & Gemini 4 routing guide
 ```
 
-The player selects the session model. Python handles mechanics, Hydrogen handles short text tasks, and companions inherit the host model. The host can request Carbon for an unexpected turn that changes the campaign. Players choose whether to switch for module import. The [AGY guide](docs/AGY-GUIDE.md) covers model selection, storage, and installation modes.
+The player selects the session model. Python handles mechanics, Hydrogen handles short text tasks, and companions inherit the host model. The GM consults Carbon once when a new setting has interdependent timelines, factions or outcomes, and can request advice on unexpected campaign-changing turns. Players choose whether to switch for module import. The [AGY guide](docs/AGY-GUIDE.md) covers model selection, storage, and installation modes.
 
 ---
 

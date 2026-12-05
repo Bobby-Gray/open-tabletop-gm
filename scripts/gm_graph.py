@@ -748,10 +748,8 @@ Rules:
 
 
 def _last_session_slice(text: str) -> str:
-    matches = list(re.finditer(r"(?m)^## Session\b", text))
-    if not matches:
-        return text
-    return text[matches[-1].start():]
+    from graph_extract_deterministic import last_session_slice
+    return last_session_slice(text)
 
 
 def _resolve_extract_llm_cmd(model: str) -> TextClient | None:
@@ -836,13 +834,10 @@ def cmd_extract(args) -> int:
     else:
         try:
             from graph_extract_deterministic import extract_proposals as _det_extract
+            proposals = _det_extract(campaign_dir, last_session_only=getattr(args, "last_session_only", False))
         except ImportError as e:
-            print(f"error: deterministic extractor module not available: {e}", file=sys.stderr)
+            print(f"Initialize graph support with gm.py --prepare core: {e}", file=sys.stderr)
             return 1
-        proposals = _det_extract(
-            campaign_dir,
-            last_session_only=getattr(args, "last_session_only", False),
-        )
         source_label = "Deterministic extraction"
 
     if getattr(args, "apply", False):

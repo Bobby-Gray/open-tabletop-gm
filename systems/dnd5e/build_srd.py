@@ -28,8 +28,6 @@ from datetime import datetime, timezone
 try:
     import yaml
 except ImportError:
-    print("PyYAML required for FoundryVTT data. Install: pip3 install pyyaml")
-    print("Run with --no-fvtt to skip class features and build spells/items only.")
     yaml = None  # type: ignore
 
 import pathlib
@@ -801,7 +799,7 @@ def _norm_fvtt_spell_2024(doc: dict, path: str) -> dict | None:
 def _foundry_files(sha, ruleset):
     """Read selected regular YAML files from a single pinned upstream archive."""
     if yaml is None:
-        raise SourceUnavailable("Foundry packs require PyYAML in the plugin environment")
+        raise SourceUnavailable("Foundry packs require PyYAML. Initialize with gm.py --prepare core.")
     prefixes = ["packs/_source/classes/", "packs/_source/classfeatures/", "packs/_source/races/"]
     if ruleset == "2024":
         prefixes = ["packs/_source/classes24/", "packs/_source/origins24/species/traits/",

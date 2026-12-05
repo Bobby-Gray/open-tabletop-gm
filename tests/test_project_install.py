@@ -53,7 +53,7 @@ class ProjectInstallTests(unittest.TestCase):
             (proj / ".git").mkdir(parents=True)
             (proj / ".gitignore").write_text("# logs\n*.log", encoding="utf-8")
 
-            rc = install_agy.main(["--project", str(proj)])
+            rc = install_agy.main(["--yes", "--project", str(proj)])
             self.assertEqual(rc, 0)
 
             plugin_dir = proj / ".agents" / "plugins" / "agy-tabletop-gm"
@@ -68,7 +68,7 @@ class ProjectInstallTests(unittest.TestCase):
                 self.assertTrue((proj / "data" / sub).is_dir())
 
             # Re-install should keep .gitignore idempotent.
-            self.assertEqual(install_agy.main(["--project", str(proj)]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj)]), 0)
             gi_lines = (proj / ".gitignore").read_text(encoding="utf-8").splitlines()
             self.assertEqual(gi_lines, ["# logs", "*.log", "data/.runtime/"])
 
@@ -80,7 +80,7 @@ class ProjectInstallTests(unittest.TestCase):
             fake_home = tmp_path / "home"
             fake_home.mkdir()
             proj = tmp_path / "my-table"
-            self.assertEqual(install_agy.main(["--project", str(proj)]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj)]), 0)
 
             copied_paths = proj / ".agents" / "plugins" / "agy-tabletop-gm" / "scripts" / "paths.py"
             env = _clean_env(fake_home)
@@ -123,7 +123,7 @@ class ProjectInstallTests(unittest.TestCase):
             fake_home = tmp_path / "home"
             fake_home.mkdir()
             proj = tmp_path / "linked-proj"
-            self.assertEqual(install_agy.main(["--project", str(proj), "--link"]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj), "--link"]), 0)
 
             linked_plugin = proj / ".agents" / "plugins" / "agy-tabletop-gm"
             self.assertTrue(linked_plugin.is_symlink())
@@ -229,8 +229,8 @@ class ProjectInstallTests(unittest.TestCase):
             proj_a = tmp_path / "proj-a"
             proj_b = tmp_path / "proj-b"
             (proj_b / ".git").mkdir(parents=True)
-            self.assertEqual(install_agy.main(["--project", str(proj_a)]), 0)
-            self.assertEqual(install_agy.main(["--project", str(proj_b), "--data-dir", "saves"]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj_a)]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj_b), "--data-dir", "saves"]), 0)
 
             camp_a = proj_a / "data" / "campaigns" / "camp-a"
             camp_a.mkdir(parents=True, exist_ok=True)
@@ -320,7 +320,7 @@ class ProjectInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             proj = tmp_path / "display-proj"
-            self.assertEqual(install_agy.main(["--project", str(proj), "--link"]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj), "--link"]), 0)
 
             start_sh = (proj / ".agents" / "plugins" / "agy-tabletop-gm" / "display" / "start-display.sh")
             env = _clean_env(tmp_path / "home")
@@ -341,7 +341,7 @@ class ProjectInstallTests(unittest.TestCase):
             zshrc.write_text("# sentinel\n", encoding="utf-8")
 
             proj = tmp_path / "cfg-proj"
-            self.assertEqual(install_agy.main(["--project", str(proj)]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj)]), 0)
 
             env_keys = ("HOME", "AGY_GM_CAMPAIGN_ROOT", "GM_CAMPAIGN_ROOT", "AGY_GM_WORKSPACE")
             saved = {k: os.environ.get(k) for k in env_keys}
@@ -376,7 +376,7 @@ class ProjectInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             proj = tmp_path / "skill-proj"
-            self.assertEqual(install_agy.main(["--project", str(proj), "--mode", "skill"]), 0)
+            self.assertEqual(install_agy.main(["--yes", "--project", str(proj), "--mode", "skill"]), 0)
 
             skill_dir = proj / ".agents" / "skills" / "gm"
             self.assertTrue((skill_dir / "SKILL.md").is_file())

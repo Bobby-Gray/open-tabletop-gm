@@ -165,7 +165,8 @@ def _advance_effects(campaign: str, hours: int, end_concentration: bool = False)
     """Spend the same in-game time on tracker.py's timed effects."""
     try:
         import tracker
-        tracker.advance_time(campaign, hours * 60, end_concentration=end_concentration)
+        with tracker.tracker_lock(campaign):
+            tracker.advance_time(campaign, hours * 60, end_concentration=end_concentration)
     except Exception as e:      # the calendar move itself has already happened
         print(f"  (timed effects not advanced: {e})")
 
@@ -254,7 +255,8 @@ def cmd_rest(campaign: str, rest_type: str, unfed=(), ineligible=()) -> None:
     else:
         hours = 8
         label = "Long rest (+8 hours)"
-    tracker.cmd_rest(campaign, rest_type, unfed=unfed, ineligible=ineligible)
+    with tracker.tracker_lock(campaign):
+        tracker.cmd_rest(campaign, rest_type, unfed=unfed, ineligible=ineligible)
     _advance_hours(cal, hours)
 
     _save(campaign, cal)

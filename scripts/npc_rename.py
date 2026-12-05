@@ -33,6 +33,7 @@ Flags:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime
 import json
 import pathlib
@@ -40,12 +41,15 @@ import random
 import re
 
 import script_ranges
+import tracker
+from gm import file_lock
 import shutil
-import subprocess
 import sys
 
-from paths import find_campaign, characters_dir, _root
-from name_registry import slug, all_taken_slugs, add as registry_add, retire as registry_retire
+from paths import find_campaign, filesystem_name, write_bytes_atomic, write_json, _root
+from name_registry import (slug, all_taken_slugs, character_sheet, check_mirror, roster_file, _sheet_name,
+                           lookup, registry_lock, record_rename)
+from utf8io import read_text
 
 
 # ── Embedded fantasy-name corpus ──────────────────────────────────────────
@@ -156,6 +160,7 @@ def _files_to_scan(camp_dir: pathlib.Path,
             f = camp_dir / name
             if f.exists():
                 out.append(f)
+    out.extend(sorted((camp_dir / "characters").glob("*.md")))
     return out
 
 
@@ -192,7 +197,7 @@ def find_hits(camp_dir: pathlib.Path, old: str,
     hits: dict[pathlib.Path, list[tuple[int, str]]] = {}
     for f in _files_to_scan(camp_dir, include_archive):
         try:
-            text = f.read_text(errors="replace", encoding="utf-8")
+            text = read_text(f)
         except OSError:
             continue
         matches: list[tuple[int, str]] = []
@@ -208,7 +213,7 @@ def find_hits(camp_dir: pathlib.Path, old: str,
 
 # ── Apply ─────────────────────────────────────────────────────────────────
 
-def apply_text_rename(path: pathlib.Path, old: str, new: str) -> int:
+def apply_text_rename(path: pathlib.Path, old: str, new: str, *, keep_name=False) -> int:
     """Replace each variant of `old` with the corresponding variant of `new`.
 
     Variant pairing:
@@ -219,7 +224,10 @@ def apply_text_rename(path: pathlib.Path, old: str, new: str) -> int:
     accidentally double-replace inside an already-substituted string.
     Returns total replacement count across all variants.
     """
-    text = path.read_text(errors="replace", encoding="utf-8")
+    text = read_text(path)
+    heading = re.search(r"^#[ \t]+[^\n]*(?:\n|$)", text, re.MULTILINE) if keep_name else None
+    prefix = text[:heading.end()] if heading else ""
+    text = text[len(prefix):]
     total = 0
 
     old_full = old
@@ -236,7 +244,7 @@ def apply_text_rename(path: pathlib.Path, old: str, new: str) -> int:
         total += n
 
     if total > 0:
-        path.write_text(text, encoding="utf-8")
+        write_bytes_atomic(path, (prefix + text).encode("utf-8"))
     return total
 
 
@@ -275,7 +283,7 @@ def apply_graph_rename(graph_path: pathlib.Path, old: str, new: str) -> bool:
             if edge.get(k) in id_remap:
                 edge[k] = id_remap[edge[k]]
     if renamed:
-        graph_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        write_json(graph_path, data)
     return renamed
 
 
@@ -285,14 +293,14 @@ def add_archive_audit_note(camp_dir: pathlib.Path, old: str, new: str,
     archive = camp_dir / "session-log-archive.md"
     if not archive.exists():
         return False
-    text = archive.read_text(errors="replace", encoding="utf-8")
+    text = read_text(archive)
     today = datetime.date.today().isoformat()
     note = (f"<!-- rename audit {today}: '{old}' renamed to '{new}' "
             f"at S{session}; historical entries below preserve the original name -->\n")
     if note.split(": ", 1)[1].split(" at S")[0] in text:
         # Already noted — don't double-note
         return False
-    archive.write_text(note + text, encoding="utf-8")
+    write_bytes_atomic(archive, (note + text).encode("utf-8"))
     return True
 
 
@@ -308,9 +316,10 @@ def _read_session_count(camp_dir: pathlib.Path) -> int:
 
 
 def _backup(camp_dir: pathlib.Path) -> pathlib.Path:
-    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     target = camp_dir.with_name(f"{camp_dir.name}.backup-rename-{ts}")
-    shutil.copytree(camp_dir, target)
+    # Windows locks the byte held by each writer. Lock files contain no game data.
+    shutil.copytree(camp_dir, target, ignore=shutil.ignore_patterns("tracker.lock", "xp-ledger.lock"))
     return target
 
 
@@ -320,6 +329,26 @@ def _confirm(prompt: str) -> bool:
     except EOFError:
         return False
     return ans in {"y", "yes"}
+
+
+@contextmanager
+def _restore_on_error(camp, backup, game_files, external_files):
+    originals = {p: p.read_bytes() if p.exists() else None for p in external_files}
+    try:
+        yield
+    except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
+        for target in game_files:
+            original = backup / target.relative_to(camp)
+            if original.exists():
+                write_bytes_atomic(target, original.read_bytes())
+            else:
+                target.unlink(missing_ok=True)
+        for target, content in originals.items():
+            if content is None:
+                target.unlink(missing_ok=True)
+            else:
+                write_bytes_atomic(target, content)
+        raise
 
 
 def main() -> int:
@@ -355,6 +384,23 @@ def main() -> int:
     else:
         new_name = args.new
 
+    old_pc = new_pc = global_new = global_old = None
+    if args.type == "pc":
+        old_pc = character_sheet(camp_dir, args.old)
+        if old_pc is None:
+            p.exit(1, f"No campaign character sheet named {args.old!r}\n")
+        global_old, global_new = roster_file(args.old), roster_file(new_name)
+        new_pc = old_pc.with_name(filesystem_name(slug(new_name) + ".md"))
+        if new_pc.exists() and not old_pc.samefile(new_pc):
+            p.exit(1, f"Another campaign sheet already occupies {new_pc}\n")
+        if character_sheet(camp_dir, new_name) not in (None, old_pc):
+            p.exit(1, f"This campaign already has a character named {new_name!r}\n")
+        check_mirror(global_old, args.old)
+        if global_new != global_old and global_new.exists():
+            p.exit(1, f"Another roster sheet already occupies {global_new}\n")
+    if slug(args.old) != slug(new_name) and lookup(new_name, args.campaign):
+        p.exit(1, f"A different active character already uses {new_name!r} in this campaign\n")
+    tracker.rename_entity(args.campaign, args.old, new_name, check_only=True)
     # Find hits
     hits = find_hits(camp_dir, args.old, args.include_archive)
     if not hits:
@@ -384,12 +430,8 @@ def main() -> int:
         except json.JSONDecodeError:
             pass
     # PC file rename preview
-    if args.type == "pc":
-        old_pc = camp_dir / "characters" / f"{slug(args.old)}.md"
-        if old_pc.exists():
-            print(f"  characters/{slug(args.old)}.md → characters/{slug(new_name)}.md")
-            print(f"  WARNING: PC rename also updates global roster at "
-                  f"{characters_dir() / (slug(args.old) + '.md')}")
+    if old_pc:
+        print(f"  {old_pc.name} → {new_pc.name}; roster: {global_new}")
 
     if args.dry_run:
         print("\n  --dry-run set; no writes performed.")
@@ -400,53 +442,80 @@ def main() -> int:
             print("  cancelled.")
             return 1
 
-    # Backup
-    backup = _backup(camp_dir)
-    print(f"\n  backup: {backup}")
+    # Keep live rolls and XP awards from writing the old identity mid-rename.
+    with tracker.tracker_lock(args.campaign), file_lock(camp_dir / "xp-ledger.lock"), registry_lock():
+        tracker.rename_entity(args.campaign, args.old, new_name, check_only=True)
+        if hits != find_hits(camp_dir, args.old, args.include_archive):
+            raise ValueError("The campaign changed since the rename preview. Retry with its current sheets.")
+        if old_pc:
+            check_mirror(global_old, args.old)
+            if ((new_pc.exists() and not old_pc.samefile(new_pc)) or
+                    (global_new != global_old and global_new.exists())):
+                raise ValueError("Another character now occupies the destination")
+        # Update roster copies of other PCs who mention the renamed character.
+        mirrors = {}
+        for sheet in hits:
+            if sheet.parent == camp_dir / "characters" and sheet != old_pc:
+                name = _sheet_name(sheet)
+                mirror = roster_file(name)
+                check_mirror(mirror, name)
+                mirrors[sheet] = mirror
+        # Backup
+        backup = _backup(camp_dir)
+        print(f"\n  backup: {backup}")
 
-    # Apply text renames
-    total_replacements = 0
-    for f in list(hits.keys()):
-        n = apply_text_rename(f, args.old, new_name)
-        print(f"    {f.name}: {n} replacements")
-        total_replacements += n
+        game_files = set(hits) | {g, camp_dir / "tracker.json", camp_dir / "session-log-archive.md"}
+        external = set(mirrors.values()) | {_root() / ".name_registry.json", _root() / ".name_registry_config.json"}
+        if old_pc:
+            game_files.update((old_pc, new_pc))
+            external.update((global_old, global_new))
+        with _restore_on_error(camp_dir, backup, game_files, external):
+            # Apply text renames
+            total_replacements = 0
+            for f in list(hits.keys()):
+                n = apply_text_rename(f, args.old, new_name, keep_name=f in mirrors)
+                print(f"    {f.name}: {n} replacements")
+                total_replacements += n
 
-    # Apply graph rename
-    if g.exists():
-        if apply_graph_rename(g, args.old, new_name):
-            print(f"    graph.json: node renamed")
+            # Apply graph rename
+            if g.exists():
+                if apply_graph_rename(g, args.old, new_name):
+                    print(f"    graph.json: node renamed")
 
-    # PC file rename
-    if args.type == "pc":
-        old_pc = camp_dir / "characters" / f"{slug(args.old)}.md"
-        if old_pc.exists():
-            new_pc = camp_dir / "characters" / f"{slug(new_name)}.md"
-            old_pc.rename(new_pc)
-            print(f"    characters/{slug(args.old)}.md → characters/{slug(new_name)}.md")
-            # Mirror to global roster
-            global_old = characters_dir() / f"{slug(args.old)}.md"
-            global_new = characters_dir() / f"{slug(new_name)}.md"
-            if global_old.exists():
-                shutil.copy(new_pc, global_new)
-                global_old.unlink()
-                print(f"    global roster updated")
+            # PC file rename
+            if old_pc:
+                old_pc.rename(new_pc)
+                global_new.parent.mkdir(parents=True, exist_ok=True)
+                write_bytes_atomic(global_new, new_pc.read_bytes())
+                old_entry = lookup(args.old) or {}
+                others = set(old_entry.get("currently_active_in", [])) - {args.campaign}
+                if global_old != global_new and not any(lookup(args.old, c)["type"] == "pc" for c in others):
+                    global_old.unlink(missing_ok=True)
+                print(f"    Updated campaign and roster sheets for {new_name}")
 
-    # Archive audit note (only if NOT including archive in rename)
-    if not args.include_archive:
-        sess = _read_session_count(camp_dir)
-        if add_archive_audit_note(camp_dir, args.old, new_name, sess):
-            print(f"    session-log-archive.md: audit note added at top")
+            for sheet, mirror in mirrors.items():
+                mirror.parent.mkdir(parents=True, exist_ok=True)
+                write_bytes_atomic(mirror, sheet.read_bytes())
 
-    # Update name registry
-    sess = _read_session_count(camp_dir)
-    registry_retire(args.old, args.campaign, replaced_by=new_name)
-    registry_add(new_name, args.type, args.campaign, sess)
-    print(f"    name_registry: '{args.old}' retired, '{new_name}' added")
+            # Archive audit note (only if NOT including archive in rename)
+            if not args.include_archive:
+                sess = _read_session_count(camp_dir)
+                if add_archive_audit_note(camp_dir, args.old, new_name, sess):
+                    print(f"    session-log-archive.md: audit note added at top")
 
-    print(f"\n  done. {total_replacements} text replacements + graph + registry updates.")
-    print(f"  To revert: rm -rf '{camp_dir}' && mv '{backup}' '{camp_dir}'")
+            # Update name registry
+            sess = _read_session_count(camp_dir)
+            tracker.rename_entity(args.campaign, args.old, new_name)
+            record_rename(args.old, new_name, args.type, args.campaign, sess)
+            print(f"    name_registry: '{args.old}' retired, '{new_name}' added")
+
+        print(f"\n  done. {total_replacements} text replacements + graph + registry updates.")
+        print(f"  Pre-rename campaign backup: {backup}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        sys.exit(f"npc_rename: {exc}")

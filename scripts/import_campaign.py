@@ -3,7 +3,7 @@
 import_campaign.py — extract raw text from a campaign source file for /gm import.
 
 Supported input formats:
-  .pdf      — PyMuPDF column-aware extraction (recommended: pip3 install pymupdf).
+  .pdf      — PyMuPDF column-aware extraction.
               Multi-column books (most published modules) are de-columned by
               sorting text blocks into reading order, so chapter/section structure
               survives for segmentation. Falls back to poppler's pdftotext in
@@ -23,6 +23,8 @@ Output is UTF-8 plain text, written to stdout. The GM maps this to campaign file
 """
 
 import argparse
+import codecs
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -32,6 +34,7 @@ import sqlite3
 import subprocess
 import sys
 import unicodedata
+import zipfile
 
 # Force UTF-8 on stdout/stderr so non-Latin modules never fail on a C / GBK locale.
 for _stream in (sys.stdout, sys.stderr):
@@ -148,7 +151,7 @@ def extract_pdf(path: str) -> str:
             if not have_fitz:
                 print(
                     "[import] Using pdftotext fallback. For reliable multi-column "
-                    "extraction, install PyMuPDF: pip3 install pymupdf",
+                    "extraction, initialize PDF support with gm.py --prepare pdf.",
                     file=sys.stderr,
                 )
             return result.stdout
@@ -156,8 +159,8 @@ def extract_pdf(path: str) -> str:
         pass
 
     raise RuntimeError(
-        "PDF extraction failed. Install PyMuPDF (recommended): pip3 install pymupdf\n"
-        "or install poppler's pdftotext: brew install poppler"
+        "PDF extraction failed. Initialize PDF support with gm.py --prepare pdf "
+        "or provide poppler's pdftotext."
     )
 
 
@@ -176,31 +179,54 @@ strip_frontmatter = strip_obsidian_frontmatter
 def extract_docx(path: str) -> str:
     try:
         from docx import Document
+        from docx.opc.exceptions import PackageNotFoundError
+    except ImportError as exc:
+        raise RuntimeError("DOCX support is unavailable. Initialize it with gm.py --prepare docx.") from exc
+    try:
         doc = Document(path)
-        return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    except ImportError:
-        raise RuntimeError(
-            "python-docx not installed. Run: pip3 install python-docx"
-        )
+    except (PackageNotFoundError, zipfile.BadZipFile, KeyError, ValueError) as exc:
+        raise ValueError(f"Cannot read Word document {path}: {exc}") from exc
+    return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
 
 
-def extract(path: str) -> str:
-    ext = os.path.splitext(path)[1].lower()
+def read_source(path, encoding=None):
+    """Return decoded text, the codec actually used, and the original byte digest."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext in (".pdf", ".docx"):
+        if encoding and encoding != ext[1:]:
+            raise ValueError("--encoding applies to plain-text and Markdown sources")
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        reader = extract_pdf if ext == ".pdf" else extract_docx
+        return reader(str(path)), ext[1:], digest.hexdigest()
+    raw = path.read_bytes()
+    if not encoding:
+        encoding = "utf-8"
+        for marks, codec in (((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE), "utf-32"),
+                             ((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE), "utf-16"),
+                             ((codecs.BOM_UTF8,), "utf-8-sig")):
+            if raw.startswith(marks):
+                encoding = codec
+                break
+    try:
+        encoding = codecs.lookup(encoding).name
+        text = raw.decode(encoding).removeprefix("\ufeff")
+        if "\x00" in text:
+            raise ValueError("decoded text contains NUL characters")
+    except (LookupError, UnicodeError, ValueError) as exc:
+        raise ValueError(f"Cannot decode {path.name} as {encoding}. Supply the book's "
+                         f"original encoding, e.g. --encoding gb18030. {exc}") from exc
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if ext in (".md", ".txt", ".markdown"):
+        text = strip_obsidian_frontmatter(text)
+    return text, encoding, hashlib.sha256(raw).hexdigest()
 
-    if ext == ".pdf":
-        return extract_pdf(path)
-    elif ext in (".md", ".txt", ".markdown"):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read()
-        return strip_obsidian_frontmatter(text)
-    elif ext == ".docx":
-        return extract_docx(path)
-    else:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                return f.read()
-        except Exception as e:
-            raise RuntimeError(f"Cannot read {path}: {e}")
+
+def extract(path: str, encoding=None) -> str:
+    return read_source(path, encoding)[0]
 
 
 def word_count(text: str) -> int:
@@ -256,31 +282,94 @@ def total_chunks(text: str) -> int:
     return len(split_chunks(text))
 
 
-def file_info(path: str, text: str) -> str:
+def _format_info(path, wc, characters, chunks):
     ext = os.path.splitext(path)[1].lower()
-    wc = word_count(text)
-    chunks = total_chunks(text)
     lines = [
         f"File:   {os.path.basename(path)}",
         f"Type:   {ext or 'unknown'}",
         f"Words:  {wc:,}",
-        f"Chars:  {len(text):,}",
+        f"Chars:  {characters:,}",
         f"Chunks: {chunks}  (--chunk 0 through --chunk {chunks - 1})",
     ]
     return "\n".join(lines)
 
 
-def import_step(args, text, *, delivered=False):
+def file_info(path: str, text: str) -> str:
+    return _format_info(path, word_count(text), len(text), total_chunks(text))
+
+
+def _fingerprint(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def _saved_encoding(campaign):
+    """Older ledgers only recorded the normalized text hash."""
+    from paths import find_campaign
+
+    ledger = find_campaign(campaign) / ".import-progress.sqlite3"
+    if ledger.is_file():
+        with closing(sqlite3.connect(ledger)) as db:
+            if any(row[1] == "encoding" for row in db.execute("PRAGMA table_info(source)")):
+                row = db.execute("SELECT encoding FROM source").fetchone()
+                return row[0] if row else None
+    return None
+
+
+@contextmanager
+def source_index(args):
+    """Cache extraction and indexed chunks by physical source within the active scope."""
+    src = Path(args.filepath).resolve(strict=True)
+    encoding = args.encoding
+    cache = ":memory:"
+    if args.campaign:
+        from paths import runtime_dir
+        encoding = encoding or _saved_encoding(args.campaign)
+        directory = runtime_dir() / "imports"
+        directory.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha256(os.fsencode(src)).hexdigest()
+        cache = directory / (key + ".sqlite3")
+    with closing(sqlite3.connect(cache, timeout=120)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        signature = _fingerprint(src)
+        db.execute("CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS parts (n INTEGER PRIMARY KEY, body TEXT NOT NULL, sha TEXT NOT NULL)")
+        row = db.execute("SELECT value FROM metadata WHERE id=1").fetchone()
+        meta = json.loads(row[0]) if row else {}
+        if (meta.get("fingerprint") != signature
+                or encoding not in (meta.get("requested"), meta.get("encoding"))):
+            text, actual_encoding, raw_sha = read_source(src, encoding)
+            if not text.strip():
+                raise ValueError("Extracted text is empty. The source may be an image-only PDF.")
+            parts = split_chunks(text)
+            if _fingerprint(src) != signature:
+                raise ValueError("The book changed during extraction. Retry with a stable source file.")
+            meta = {"fingerprint": signature, "requested": encoding, "encoding": actual_encoding,
+                    "raw_sha": raw_sha, "sha": hashlib.sha256(text.encode()).hexdigest(),
+                    "words": word_count(text), "chars": len(text), "count": len(parts)}
+            db.execute("DELETE FROM parts")
+            db.executemany("INSERT INTO parts VALUES (?, ?, ?)",
+                           ((n, body, hashlib.sha256(body.encode()).hexdigest())
+                            for n, body in enumerate(parts)))
+            db.execute("INSERT OR REPLACE INTO metadata VALUES (1, ?)", (json.dumps(meta),))
+        # Keep one consistent index visible throughout a delivered chunk and its receipt.
+        try:
+            yield db, meta
+        finally:
+            db.commit()
+
+
+def import_step(args, meta, index, *, delivered=False):
     from paths import find_campaign
     from corpus_check import CHAPTER_ID, check_layout, indexed_ids
     from model_routing import agy_model
 
     camp = find_campaign(args.campaign)
     ledger = camp / ".import-progress.sqlite3"
-    chunks = split_chunks(text)
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    status = {"status": "new", "model": None, "total_chunks": len(chunks), "completed": {},
-              "pending": list(range(len(chunks))), "next_chunk": 0}
+    count = meta["count"]
+    digest = meta["sha"]
+    status = {"status": "new", "model": None, "encoding": meta["encoding"], "total_chunks": count,
+              "completed": {}, "pending": list(range(count)), "next_chunk": 0}
     if not ledger.exists() and not args.prepare:
         if args.progress:
             return status
@@ -295,10 +384,12 @@ def import_step(args, text, *, delivered=False):
             db.execute("BEGIN" if args.progress or (args.chunk is not None and not delivered) else "BEGIN IMMEDIATE")
             if args.prepare:
                 db.execute("CREATE TABLE IF NOT EXISTS source "
-                           "(sha TEXT PRIMARY KEY, model TEXT NOT NULL, published INTEGER DEFAULT 0)")
+                           "(sha TEXT PRIMARY KEY, model TEXT NOT NULL, published INTEGER DEFAULT 0, "
+                           "raw_sha TEXT, encoding TEXT)")
                 db.execute("CREATE TABLE IF NOT EXISTS reads (n INTEGER PRIMARY KEY, sha TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS chunks "
                            "(n INTEGER PRIMARY KEY, chapters TEXT NOT NULL)")
+            columns = [r[1] for r in db.execute("PRAGMA table_info(source)")]
             source = db.execute("SELECT sha, model, published FROM source").fetchone()
             if not source:
                 if not args.prepare:
@@ -308,21 +399,28 @@ def import_step(args, text, *, delivered=False):
                 model = args.model or "inherit"
                 db.execute("INSERT INTO source(sha, model) VALUES (?, ?)", (digest, model))
                 source = (digest, model, False)
-            if source[0] != digest:
+            original = db.execute("SELECT raw_sha FROM source").fetchone()[0] if "raw_sha" in columns else None
+            if source[0] != digest or (original and original != meta["raw_sha"]):
                 raise ValueError("The source has changed. Resume with the original file.")
+            if not original and (args.prepare or delivered or args.complete is not None or args.publish):
+                if "raw_sha" not in columns:
+                    db.execute("ALTER TABLE source ADD COLUMN raw_sha TEXT")
+                    db.execute("ALTER TABLE source ADD COLUMN encoding TEXT")
+                db.execute("UPDATE source SET raw_sha=?, encoding=?", (meta["raw_sha"], meta["encoding"]))
             if args.model and agy_model(args.model) != agy_model(source[1]):
                 raise ValueError(f"This import already uses {source[1]!r}. Resume with that selection.")
             status.update(status="published" if source[2] else "in_progress", model=source[1])
             done = {n: json.loads(ids) for n, ids in db.execute("SELECT n, chapters FROM chunks ORDER BY n")}
             if delivered:
-                chunk_hash = hashlib.sha256(chunks[args.chunk].encode("utf-8")).hexdigest()
+                chunk_hash = index.execute("SELECT sha FROM parts WHERE n=?", (args.chunk,)).fetchone()[0]
                 db.execute("INSERT OR IGNORE INTO reads VALUES (?, ?)", (args.chunk, chunk_hash))
             if args.complete is not None:
                 n = args.complete
-                if n not in range(len(chunks)):
+                if n not in range(count):
                     raise ValueError(f"Chunk {n} is out of range")
                 receipt = db.execute("SELECT sha FROM reads WHERE n=?", (n,)).fetchone()
-                if not receipt or receipt[0] != hashlib.sha256(chunks[n].encode("utf-8")).hexdigest():
+                chunk_hash = index.execute("SELECT sha FROM parts WHERE n=?", (n,)).fetchone()[0]
+                if not receipt or receipt[0] != chunk_hash:
                     raise ValueError(f"Read --chunk {n} with --campaign before marking it complete")
                 ids = list(dict.fromkeys(args.chapter))
                 if not ids or any(not re.fullmatch(CHAPTER_ID, cid) for cid in ids):
@@ -339,7 +437,7 @@ def import_step(args, text, *, delivered=False):
                 db.execute("INSERT INTO chunks VALUES (?, ?) ON CONFLICT(n) DO UPDATE "
                            "SET chapters=excluded.chapters", (n, json.dumps(ids)))
                 done[n] = ids
-            pending = [n for n in range(len(chunks)) if n not in done]
+            pending = [n for n in range(count) if n not in done]
             status.update(completed=done, pending=pending, next_chunk=pending[0] if pending else None)
             if args.publish:
                 if pending:
@@ -367,9 +465,10 @@ def import_step(args, text, *, delivered=False):
         db.close()
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Extract text from a campaign source file.")
     parser.add_argument("filepath", help="Path to the source file")
+    parser.add_argument("--encoding", help="Source text encoding when UTF-8 or a Unicode BOM is insufficient")
     parser.add_argument("-c", "--campaign", help="Campaign owning this import")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true", help="Initialize a resumable import")
@@ -385,7 +484,7 @@ def main():
     actions.add_argument("--chunks", action="store_true", help="Print total chunk count")
     actions.add_argument("--chunk", type=int, default=None, metavar="N",
                         help="Print chunk N (0-indexed; ~4000 words or ~6000 CJK characters)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     ledger_action = args.prepare or args.progress or args.complete is not None or args.publish
     if ledger_action and not args.campaign:
         parser.error("Specify --campaign for import progress")
@@ -396,46 +495,37 @@ def main():
     if args.remap and args.complete is None:
         parser.error("--remap requires --complete N and the updated --chapter IDs")
 
-    if not os.path.exists(args.filepath):
-        print(f"Error: file not found: {args.filepath}", file=sys.stderr)
-        sys.exit(1)
+    return args
 
+
+def main():
+    args = parse_args()
+    ledger_action = args.prepare or args.progress or args.complete is not None or args.publish
     try:
-        text = extract(args.filepath)
-    except RuntimeError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    if not text.strip():
-        print("Warning: extracted text is empty. File may be image-only PDF.", file=sys.stderr)
-        sys.exit(1)
-
-    if ledger_action or (args.campaign and args.chunk is not None):
-        try:
-            status = import_step(args, text)
-        except (OSError, ValueError, sqlite3.Error) as e:
-            parser.exit(1, f"Import: {e}\n")
-        if ledger_action:
-            print(json.dumps(status, ensure_ascii=False))
-            return
-    if args.info:
-        print(file_info(args.filepath, text))
-    elif args.chunks:
-        print(total_chunks(text))
-    elif args.chunk is not None:
-        chunk = chunk_text(text, args.chunk)
-        if not chunk:
-            print(f"Error: chunk {args.chunk} out of range (max: {total_chunks(text) - 1})",
-                  file=sys.stderr)
-            sys.exit(1)
-        print(chunk, end="" if chunk.endswith("\n") else "\n", flush=True)
-        if args.campaign:
-            try:
-                import_step(args, text, delivered=True)
-            except (OSError, ValueError, sqlite3.Error) as e:
-                parser.exit(1, f"Could not record delivery of chunk {args.chunk}: {e}\n")
-    else:
-        print(text)
+        with source_index(args) as (index, meta):
+            if ledger_action or (args.campaign and args.chunk is not None):
+                status = import_step(args, meta, index)
+                if ledger_action:
+                    print(json.dumps(status, ensure_ascii=False))
+                    return
+            if args.info:
+                print(_format_info(args.filepath, meta["words"], meta["chars"], meta["count"]))
+            elif args.chunks:
+                print(meta["count"])
+            elif args.chunk is not None:
+                row = index.execute("SELECT body FROM parts WHERE n=?", (args.chunk,)).fetchone()
+                if row is None:
+                    raise ValueError(f"chunk {args.chunk} out of range (max: {meta['count'] - 1})")
+                chunk = row[0]
+                print(chunk, end="" if chunk.endswith("\n") else "\n", flush=True)
+                if args.campaign:
+                    import_step(args, meta, index, delivered=True)
+            else:
+                for (body,) in index.execute("SELECT body FROM parts ORDER BY n"):
+                    print(body, end="")
+                print()
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as e:
+        sys.exit(f"Import: {e}")
 
 
 if __name__ == "__main__":

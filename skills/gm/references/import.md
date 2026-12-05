@@ -1,11 +1,13 @@
 # Import a module and resume an interrupted import
 
-Ask the player for the file and campaign name. Use the launcher for each command. Begin by reading the import's progress and source summary.
+Ask the player for the file and campaign name. Use the launcher for each command. Begin by reading the import's progress and source summary. On exit 3 for PDF or Word, follow `references/setup.md` and retry the same import command after approval.
 
 ```bash
 python3 -B "<plugin-root>/scripts/gm.py" scripts/import_campaign.py "BOOK" --campaign "NAME" --progress
-python3 -B "<plugin-root>/scripts/gm.py" scripts/import_campaign.py "BOOK" --info
+python3 -B "<plugin-root>/scripts/gm.py" scripts/import_campaign.py "BOOK" --campaign "NAME" --info
 ```
+
+Campaign imports cache extracted text and numbered chunks in the active scope. UTF-8 and Unicode byte-order marks are recognized. If decoding fails, ask for the book’s original encoding and pass it on the first steps (for example, `--encoding gb18030` through `--prepare`). Later steps reuse the recorded choice; a different source file cannot inherit completed chapters.
 
 **Choose the model once per import.** On a new import already on Carbon, proceed. On another known model, suggest the player can switch to Carbon once. Wait if they choose to switch. If they choose their current model, continue immediately. Record the host's exact model ID, including its tier suffix. Use `inherit` if the player chooses their current session and the host omits its ID. Use that selection for every chunk and any background story work.
 

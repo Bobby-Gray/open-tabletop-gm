@@ -66,7 +66,7 @@ class InstallLifecycleTests(unittest.TestCase):
             installer.build_release(source, stage)
 
     def test_user_target_custom_saves_and_interrupted_upgrade(self):
-        args = ["--project", str(self.project)]
+        args = ["--yes", "--project", str(self.project)]
         self.assertEqual(installer.main([*args, "--doctor"]), 1)
         self.plugin.mkdir(parents=True)
         user_file = self.plugin / "own.md"
@@ -110,7 +110,7 @@ class InstallLifecycleTests(unittest.TestCase):
         self.assertTrue((saved / "state.md").is_file())
 
     def test_copy_update_from_validated_release_and_relocated_workspace(self):
-        self.assertEqual(installer.main(["--project", str(self.project)]), 0)
+        self.assertEqual(installer.main(["--yes", "--project", str(self.project)]), 0)
         source = self.base / "new source"
         source.mkdir()
         installer.build_release(ROOT, source)
@@ -162,7 +162,7 @@ class InstallLifecycleTests(unittest.TestCase):
         self.assertEqual(Path(result.stdout.strip()), primary)
 
     def test_preexisting_and_user_edited_marker_survive_last_uninstall(self):
-        args = ["--project", str(self.project)]
+        args = ["--yes", "--project", str(self.project)]
         marker = self.root / paths.PROJECT_CONFIG_NAME
         self.root.mkdir(parents=True)
         original = b'{ "data_root": "custom", "players": 4 }\r\n'
@@ -184,7 +184,7 @@ class InstallLifecycleTests(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), edited)
 
     def test_recover_interrupt_before_first_journal_preserves_unknown_files(self):
-        args = ["--project", str(self.project)]
+        args = ["--yes", "--project", str(self.project)]
         self.assertEqual(installer.main(args), 0)
         txn = installer._transaction(self.root, "plugin")
         txn.mkdir()
@@ -199,7 +199,7 @@ class InstallLifecycleTests(unittest.TestCase):
 
     def test_corrupt_marker_and_atomic_path_write_leave_previous_contents(self):
         args = ["--project", str(self.project)]
-        self.assertEqual(installer.main(args), 0)
+        self.assertEqual(installer.main(["--yes", *args]), 0)
         marker = self.root / paths.PROJECT_CONFIG_NAME
         original = marker.read_bytes()
         real_replace = Path.replace
@@ -247,7 +247,7 @@ class InstallLifecycleTests(unittest.TestCase):
         campaign.mkdir(parents=True)
         (campaign / "state.md").write_text("# 雾港\n## Session Flags\n- autosave: on", encoding="utf-8")
 
-        result = self.run_cli(ROOT / "scripts/install_agy.py", "--project", str(workspace))
+        result = self.run_cli(ROOT / "scripts/install_agy.py", "--yes", "--project", str(workspace))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(saves_name, result.stdout)
         self.assertIn(saves_name, (workspace / ".gitignore").read_text(encoding="utf-8"))
@@ -297,7 +297,7 @@ class InstallLifecycleTests(unittest.TestCase):
     def test_python_venv_pip_fallback_then_reuse(self):
         directory = self.base / "environment"
         with mock.patch.object(shutil, "which", return_value=None):
-            python = gm.prepare(directory)
+            python = gm.prepare(directory, yes=True)
         self.assertTrue(gm.ready(python))
         with mock.patch.object(shutil, "which", side_effect=AssertionError("expected reuse")):
             self.assertEqual(gm.prepare(directory), python)

@@ -177,3 +177,38 @@ class DiceAndCombatEffectsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_concentration_follows_caster_across_targets_and_real_rolls(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGY_GM_DATA_OVERRIDE", str(tmp_path))
+    campaign = tmp_path / "campaigns/table"
+    campaign.mkdir(parents=True)
+    (campaign / "state.md").write_text("**System Module:** dnd5e\n", encoding="utf-8")
+    def run(script, *args):
+        return subprocess.check_output([sys.executable, "-B", str(SCRIPTS / script), *args],
+                                       text=True, encoding="utf-8")
+    def mark(*args):
+        return run("tracker.py", "-c", "table", *args)
+    def rolled(name, mode):
+        if mode == "save":
+            return run("dice.py", "d20", "--vs", "save", "--effects", name, "-c", "table")
+        return run("combat.py", "attack", "--atk", "4", "--ac", "15", "--dmg", "1d8",
+                   "--effects", name, "-c", "table")
+
+    for target in ("Ava", "Bo"):
+        mark("effect", "start", target, "Bane", "1m", "conc", "--source", "Cleric",
+             "--mod", "-1d4", "--on", "attack,save")
+    mark("effect", "start", "Bo", "Bane", "2m", "conc", "--source", "Other",
+         "--mod=-1d4", "--on", "attack,save")
+    for mode in ("save", "attack"):
+        assert "Bane -1d4" in rolled("Ava", mode)
+    mark("concentrate", "Cleric", "Shield")
+    assert "Bane" not in rolled("Ava", "save")
+    assert "Bane -1d4" in rolled("Bo", "attack")
+    mark("effect", "start", "Ava", "Boon", "1r", "conc", "--source", "Cleric",
+         "--mod", "+2", "--on", "save")
+    mark("effect", "round", "1")
+    assert "Boon" not in rolled("Ava", "save")
+    assert tracker._load("table")["cleric"]["concentration"] is None
+    mark("concentrate", "Other", "break")
+    assert "Bane" not in rolled("Bo", "save")

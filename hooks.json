@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -B ./scripts/gm.py scripts/autosave_checkpoint.py --session-start",
+        "command": "\"./scripts/agy-hook.cmd\" --session-start",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -B ./scripts/gm.py scripts/autosave_checkpoint.py",
+        "command": "\"./scripts/agy-hook.cmd\"",
         "timeout": 10
       }
     ]

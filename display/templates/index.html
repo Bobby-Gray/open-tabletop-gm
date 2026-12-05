@@ -5522,7 +5522,7 @@ function _wEffects(card, p, w) {
   const el = document.createElement('div');
   el.className = 'sb-effects';
   el.dataset.role = 'effects';
-  effects.forEach(eff => el.appendChild(_makeEffectPill(eff, p.name)));
+  effects.forEach(eff => el.appendChild(_makeEffectPill(eff)));
   card.appendChild(el);
 }
 
@@ -6090,7 +6090,7 @@ function _fmtDuration(ms) {
   return `${m}:${String(sec).padStart(2, '0')}`;
 }
 
-function _makeEffectPill(eff, ownerName) {
+function _makeEffectPill(eff) {
   const pill = document.createElement('span');
   const isConc = eff.concentration;
   let warn = false;
@@ -6101,15 +6101,9 @@ function _makeEffectPill(eff, ownerName) {
     warn = r <= 2;
     pill.dataset.durationType = 'rounds';
   } else if (eff.duration_type === 'minutes' || eff.duration_type === 'hours') {
-    const expireAt = (eff.started_at + eff.duration_seconds) * 1000;
-    const remaining = Math.max(0, expireAt - Date.now());
-    pill.textContent = `⧗ ${eff.name} ${_fmtDuration(remaining)}`;
-    warn = remaining < eff.duration_seconds * 100;  // last 10%
-    pill.dataset.durationType = 'time';
-    pill.dataset.expireAt     = expireAt;
-    pill.dataset.totalMs      = eff.duration_seconds * 1000;
-    pill.dataset.owner        = ownerName;
-    pill.dataset.spell        = eff.name;
+    const seconds = eff.remaining_seconds ?? ((eff.remaining_minutes ?? 0) * 60);
+    pill.textContent = `⧗ ${eff.name} · ${_fmtDuration(seconds * 1000)}`;
+    warn = seconds <= 12;
   } else {
     pill.textContent = `⧗ ${eff.name} ∞`;
     pill.dataset.durationType = 'indefinite';
@@ -6131,35 +6125,6 @@ function renderEffectExpiredBlock(owner, name, wasConcentration) {
   textContent.appendChild(block);
   textScroll.scrollTop = textScroll.scrollHeight;
 }
-
-// Countdown ticker — updates time-based effect pills every second
-setInterval(() => {
-  document.querySelectorAll('.sb-effect-pill[data-duration-type="time"]').forEach(pill => {
-    if (pill.dataset.fired) return;
-    const expireAt = +pill.dataset.expireAt;
-    const remaining = Math.max(0, expireAt - Date.now());
-    const spell = pill.dataset.spell;
-    pill.textContent = `⧗ ${spell} ${_fmtDuration(remaining)}`;
-
-    const totalMs = +pill.dataset.totalMs || 1;
-    const warn = remaining < totalMs * 0.1 || remaining < 10000;
-    const isConc = pill.classList.contains('conc');
-    pill.className = 'sb-effect-pill' + (isConc ? ' conc' : '') + (warn ? ' warning' : '');
-
-    if (remaining <= 0) {
-      pill.dataset.fired = '1';
-      const owner = pill.dataset.owner;
-      fetch('/effects/expire', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(_dndToken ? {'X-DND-Token': _dndToken} : {}),
-        },
-        body: JSON.stringify({owner, name: spell}),
-      }).catch(() => {});
-    }
-  });
-}, 1000);
 
 // ── Stats update ─────────────────────────────────────────────────────────────
 

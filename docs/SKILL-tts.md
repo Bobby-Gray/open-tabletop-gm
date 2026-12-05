@@ -38,7 +38,7 @@ If you'd rather use an environment variable, export `GM_TTS_KEY` (or `GEMINI_API
 ### 3. Verify
 
 ```bash
-python3 display/tts.py --test
+python3 -B "<plugin-root>/scripts/gm.py" display/tts.py --test
 ```
 
 Expected output:
@@ -55,7 +55,7 @@ Calling Gemini Flash TTS…
 Also hear it (macOS only):
 
 ```bash
-python3 display/tts.py --test --speak
+python3 -B "<plugin-root>/scripts/gm.py" display/tts.py --test --speak
 ```
 
 ## Using it during a session
@@ -135,12 +135,12 @@ The `--api-target` restriction means a leaked key can only call `generativelangu
 
 | Symptom | Likely cause |
 |---|---|
-| `python3 display/tts.py --test` says "API key: unset" | No env var **and** no key file — save your key to `~/.config/open-tabletop-gm/tts.key`. |
+| `python3 -B "<plugin-root>/scripts/gm.py" display/tts.py --test` says "API key: unset" | No env var **and** no key file — save your key to `~/.config/open-tabletop-gm/tts.key`. |
 | Speaker button shows "TTS 401" | API key invalid or disabled — re-mint at https://aistudio.google.com/apikey. |
 | Speaker button shows "TTS 403" | Key not authorized for `generativelanguage.googleapis.com` (Path B keys), or billing not configured. |
 | Speaker button shows "TTS 429" | Free-tier rate limit, or new AI Studio account without billing. |
 | Speaker button shows "TTS 503" | Server reports TTS not configured — re-verify the key file and restart the display. (Seen only in a browser with no `speechSynthesis`; elsewhere the browser voice takes over.) |
-| Narration sounds flatter than expected | The browser voice is speaking — the server has no key, or this block's request failed. Check `python3 display/tts.py --test`. |
+| Narration sounds flatter than expected | The browser voice is speaking — the server has no key, or this block's request failed. Check `python3 -B "<plugin-root>/scripts/gm.py" display/tts.py --test`. |
 | Audio doesn't play but no error label | Check device volume; on iOS Safari, click the speaker once to grant the AudioContext gesture. |
 | 1-3 second delay before audio | Normal — Gemini Flash TTS synthesis latency. |
 

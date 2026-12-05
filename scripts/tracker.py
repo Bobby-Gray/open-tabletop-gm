@@ -20,9 +20,9 @@ Usage:
     python3 tracker.py -c $CAMPAIGN concentrate <entity> break
 
     # Timed effects — duration formats: 10r (rounds), 60m (minutes), 8h (hours), indef
-    python3 tracker.py -c $CAMPAIGN effect start <entity> "<spell>" <duration> [conc]
+    python3 tracker.py -c $CAMPAIGN effect start <target> "<spell>" <duration> [conc --source <caster>]
     python3 tracker.py -c $CAMPAIGN effect end   <entity> "<spell>"
-    python3 tracker.py -c $CAMPAIGN effect tick  <entity>   # call on that entity's turn start
+    python3 tracker.py -c $CAMPAIGN effect round <number>   # just-completed combat round
     python3 tracker.py -c $CAMPAIGN effect advance <time>   # in-game time passed: 30 / 30m / 8h
 
     # Minute and hour durations run on IN-GAME time, not the wall clock: they
@@ -48,15 +48,16 @@ import json
 import os
 import sys
 import argparse
+import contextlib
 import math
 import pathlib
 import re
 import subprocess
 import time
 
-from paths import campaign_system, campaign_system_version, child_env, find_campaign
+from paths import campaign_system, campaign_system_version, child_env, find_campaign, runtime_dir, write_json
 
-from datetime import datetime, timezone
+from gm import file_lock
 
 _SCRIPTS_DIR = pathlib.Path(__file__).parent
 _DISPLAY_DIR = _SCRIPTS_DIR.parent / "display"
@@ -78,24 +79,49 @@ def _state_path(campaign: str) -> str:
     return str(find_campaign(campaign) / "tracker.json")
 
 
+def tracker_lock(campaign: str):
+    return file_lock(pathlib.Path(_state_path(campaign)).with_suffix(".lock"))
+
+
+class _TrackerState(dict):
+    # The empty key cannot be an entity name. Keep old flat entity lookups intact.
+    completed_round = 0
+
+
 def _load(campaign: str) -> dict:
     path = _state_path(campaign)
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+            state = _TrackerState(json.load(f))
+            state.completed_round = state.pop("", 0)
+            for entity in state.values():
+                if "effects" in entity:
+                    entity["effects"] = [_migrate(effect) for effect in entity["effects"]]
+            return state
+    except FileNotFoundError:
+        return _TrackerState()
 
 
 def _save(campaign: str, state: dict) -> None:
     path = pathlib.Path(_state_path(campaign))
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+    payload = dict(state)
+    if getattr(state, "completed_round", 0):
+        payload[""] = state.completed_round
+    write_json(path, payload)
+    if (runtime_dir() / "display-instance.json").is_file():
+        try:
+            subprocess.run([sys.executable, PUSH_STATS, "--json",
+                            json.dumps({"expected_campaign": campaign, "refresh_effects": True})],
+                           capture_output=True, timeout=3, env=child_env())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def _entity(state: dict, name: str) -> dict:
     """Get or create an entity entry."""
+    if not name.strip():
+        raise ValueError("A tracker entity needs a name")
     key = name.lower()
     if key not in state:
         state[key] = {
@@ -104,6 +130,7 @@ def _entity(state: dict, name: str) -> dict:
             "exhaustion": 0,
             "concentration": None,
             "effects": [],
+            "effect_round": getattr(state, "completed_round", 0),
             "death_saves": {"successes": 0, "failures": 0, "stable": False},
         }
     state[key].setdefault("conditions", [])
@@ -111,21 +138,56 @@ def _entity(state: dict, name: str) -> dict:
         state[key]["exhaustion"] = 1 if "exhausted" in state[key]["conditions"] else 0
     # Backfill effects key for older entries
     state[key].setdefault("effects", [])
-    state[key]["effects"] = [_migrate(e) for e in state[key]["effects"]]
     return state[key]
+
+
+def rename_entity(campaign: str, old: str, new: str, *, check_only=False) -> None:
+    """Move the actor and their concentration grants while the caller holds tracker_lock."""
+    state = _load(campaign)
+    old_key, new_key = old.lower(), new.lower()
+    if old_key != new_key and new_key in state:
+        raise ValueError(f"A different tracked entity already uses {new!r}")
+    if check_only:
+        return
+    actor = state.pop(old_key, None)
+    if actor is not None:
+        actor["name"] = new
+        state[new_key] = actor
+    changed = actor is not None
+    for target in state.values():
+        for effect in target.get("effects", []):
+            if (effect.get("source") or "").lower() == old_key:
+                effect["source"] = new
+                changed = True
+    if changed:
+        _save(campaign, state)
 
 
 def active_modifiers(campaign: str, entity_name: str, roll_type: str, system: str = "",
                      d20_test: bool = True) -> list:
     """[(label, '+1d4'), ...] for the entity's effects that apply to roll_type."""
-    ent = _load(campaign).get(entity_name.lower())
+    state = _load(campaign)
+    ent = state.get(entity_name.lower())
     if not ent:
         return []
     out = []
-    for e in ent.get("effects", []):
+    active_names = set()
+    for e in reversed(ent.get("effects", [])):
+        if e.get("concentration"):
+            caster = state.get(_source(e, ent), {})
+            if (caster.get("concentration") or "").casefold() != e["name"].casefold():
+                continue
+        if e.get("duration_type") in ("minutes", "hours") and _remaining_seconds(e) == 0:
+            continue
+        if e.get("duration_type") == "rounds" and not e.get("duration_remaining", 0):
+            continue
         mod = e.get("modifier")
         if mod and ("save" if roll_type == "death" else roll_type) in mod.get("applies", []):
-            out.append((e["name"], mod["value"]))
+            key = e["name"].casefold()
+            if key not in active_names:
+                out.append((e["name"], mod["value"]))
+                active_names.add(key)
+    out.reverse()
     level = ent.get("exhaustion", int("exhausted" in ent.get("conditions", [])))
     if level and d20_test and roll_type in ("check", "save", "attack", "death") and (
             system or campaign_system(campaign)).lower() == "dnd5e":
@@ -137,71 +199,81 @@ def active_modifiers(campaign: str, entity_name: str, roll_type: str, system: st
     return out
 
 
-def _parse_duration(dur_str: str) -> "dict | None":
-    """Parse a duration string into an effect dict fragment.
-    Formats: 10r (rounds), 60m (minutes), 8h (hours), indef (indefinite).
-    Returns None on bad input.
-    """
-    d = dur_str.strip().lower()
-    if d.endswith("r"):
-        try:
-            return {"duration_type": "rounds", "duration_remaining": int(d[:-1])}
-        except ValueError:
-            return None
-    elif d.endswith("m"):
-        try:
-            return {"duration_type": "minutes", "remaining_minutes": int(d[:-1])}
-        except ValueError:
-            return None
-    elif d.endswith("h"):
-        try:
-            return {"duration_type": "hours", "remaining_minutes": int(d[:-1]) * 60}
-        except ValueError:
-            return None
-    elif d == "indef":
+def _parse_duration(value: str):
+    value = value.strip().lower()
+    if value == "indef":
         return {"duration_type": "indefinite"}
-    return None
+    match = re.fullmatch(r"([1-9][0-9]*)([rmh])", value)
+    if not match:
+        return None
+    count, unit = int(match[1]), match[2]
+    if unit == "r":
+        return {"duration_type": "rounds", "duration_remaining": count}
+    minutes = count * (60 if unit == "h" else 1)
+    return {"duration_type": "hours" if unit == "h" else "minutes",
+            "remaining_minutes": minutes, "remaining_seconds": minutes * 60}
 
 
-def _remaining_minutes(eff: dict) -> int:
-    """In-game minutes left on a minute/hour effect.
-
-    Effects written before durations moved to in-game time carry
-    `started_at` + `duration_seconds` (wall clock). They are read as whatever
-    the wall clock had left — what the old code would have shown — and
-    `_migrate` stores that as in-game minutes on the next write.
-    """
-    if "remaining_minutes" in eff:
-        return int(eff["remaining_minutes"])
-    elapsed = time.time() - eff.get("started_at", time.time())
-    left = max(0.0, eff.get("duration_seconds", 0) - elapsed)
-    return math.ceil(left / 60)
+def _remaining_seconds(effect: dict) -> int:
+    if "remaining_seconds" in effect:
+        return max(0, int(effect["remaining_seconds"]))
+    if "remaining_minutes" in effect:
+        return max(0, int(effect["remaining_minutes"]) * 60)
+    # Preserve the time left on a legacy wall-clock save, then freeze it on write.
+    elapsed = max(0, time.time() - effect.get("started_at", time.time()))
+    return max(0, math.ceil(effect.get("duration_seconds", 0) - elapsed))
 
 
-def _migrate(eff: dict) -> dict:
-    if eff.get("duration_type") in ("minutes", "hours") and "remaining_minutes" not in eff:
-        eff = dict(eff)
-        eff["remaining_minutes"] = _remaining_minutes(eff)
-        eff.pop("started_at", None)
-        eff.pop("duration_seconds", None)
-    return eff
+def _remaining_minutes(effect: dict) -> int:
+    return math.ceil(_remaining_seconds(effect) / 60)
 
 
-def _fmt_effect(eff: dict) -> str:
-    """Return a short human-readable remaining-duration string."""
-    dt = eff.get("duration_type", "indefinite")
-    if dt == "rounds":
-        r = eff.get("duration_remaining", 0)
-        return f"{r} rnd"
-    elif dt in ("minutes", "hours"):
-        remaining = _remaining_minutes(eff)
-        if remaining <= 0:
-            return "expired"
-        h, m = divmod(remaining, 60)
-        if h:
-            return f"{h}h {m}m"
-        return f"{m}m"
+def _migrate(effect: dict) -> dict:
+    if effect.get("duration_type") in ("minutes", "hours") and "remaining_seconds" not in effect:
+        effect = dict(effect)
+        effect["remaining_seconds"] = _remaining_seconds(effect)
+        effect["remaining_minutes"] = _remaining_minutes(effect)
+        effect.pop("started_at", None)
+        effect.pop("duration_seconds", None)
+    return effect
+
+
+def _fmt_effect(effect: dict) -> str:
+    if effect.get("duration_type") == "rounds":
+        return f"{effect.get('duration_remaining', 0)} rnd"
+    if effect.get("duration_type") in ("minutes", "hours"):
+        minutes, seconds = divmod(_remaining_seconds(effect), 60)
+        hours, minutes = divmod(minutes, 60)
+        return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m"), (seconds, "s")) if n) or "expired"
     return "∞"
+
+
+def _source(effect: dict, target: dict) -> str:
+    return (effect.get("source") or target["name"]).lower()
+
+
+def _set_concentration(state: dict, caster: dict, spell) -> None:
+    """Remove grants from a previous spell, including grants on other targets."""
+    owner = caster["name"].lower()
+    for target in state.values():
+        target["effects"] = [
+            e for e in target.get("effects", []) if not (
+                e.get("concentration") and _source(e, target) == owner
+                and (not spell or e["name"].casefold() != spell.casefold()))]
+    caster["effects_managed"] = True
+    caster["concentration"] = spell
+
+
+def _release_last_grants(state: dict, removed: set) -> None:
+    """A spell no longer has a tracked target after the last grant ends."""
+    for target in state.values():
+        for e in target.get("effects", []):
+            if e.get("concentration"):
+                removed.discard((_source(e, target), e["name"].casefold()))
+    for owner, spell in removed:
+        caster = state.get(owner)
+        if caster and (caster.get("concentration") or "").casefold() == spell:
+            caster["concentration"] = None
 
 
 def _push_conditions(entity_name: str, conditions: list[str]) -> None:
@@ -233,131 +305,82 @@ def _send_announce(msg: str) -> None:
 
 def cmd_effect(campaign: str, action: str, entity_name: str,
                spell: str = "", duration: str = "", is_conc: bool = False,
-               mod: str = "", on: str = "") -> None:
+               mod: str = "", on: str = "", source: str = "") -> None:
     if action == "advance":
         minutes = parse_advance(entity_name)
         if minutes is None or minutes < 0:
-            print(f"  error: bad time '{entity_name}' — use 30 / 30m / 8h")
-            sys.exit(2)
+            raise SystemExit(f"Invalid game time {entity_name!r}; use 30 / 30m / 8h")
         advance_time(campaign, minutes)
         return
 
     state = _load(campaign)
-    ent   = _entity(state, entity_name)
+    if action in ("round", "tick"):
+        seconds = _round_seconds(campaign)
+        if action == "round":
+            if not entity_name.isdecimal() or int(entity_name) < 1:
+                raise SystemExit("Provide the completed round number (1 or higher)")
+            completed = int(entity_name)
+            state.completed_round = max(state.completed_round, completed)
+            # A retry, or a turn already advanced with the legacy tick command,
+            # spends no extra time on that combatant.
+            elapsed = {}
+            for name, ent in state.items():
+                previous = ent.get("effect_round", 0)
+                elapsed[name] = max(0, completed - previous) * seconds
+                ent["effect_round"] = max(previous, completed)
+        else:
+            if state.completed_round:
+                print(f"  Party clock is at completed round {state.completed_round}. Use effect round for the next round.")
+                return
+            ent = _entity(state, entity_name)
+            ent["effect_round"] = ent.get("effect_round", 0) + 1
+            elapsed = {entity_name.lower(): seconds}
+        _spend_time(state, elapsed, seconds)
+        _save(campaign, state)
+        return
 
+    ent = _entity(state, entity_name)
+    ent["effects_managed"] = True
     if action == "start":
-        if not spell or not duration:
-            print("  error: effect start requires <entity> <spell> <duration>")
-            return
         dur = _parse_duration(duration)
-        if dur is None:
-            print(f"  error: bad duration '{duration}' — use 10r / 60m / 8h / indef")
-            return
-
+        if not spell or not dur:
+            raise SystemExit("effect start requires a spell and a duration: 10r / 60m / 8h / indef")
+        if source and not is_conc:
+            raise SystemExit("--source requires a concentration effect (conc)")
         effect = {"name": spell, "concentration": is_conc, **dur}
         if mod:
-            applies = [t.strip().lower() for t in (on or "").split(",") if t.strip()]
-            bad = [t for t in applies if t not in MODIFIER_TARGETS]
-            if not applies or bad:
+            applies = [t.strip().lower() for t in on.split(",") if t.strip()]
+            if not applies or any(t not in MODIFIER_TARGETS for t in applies):
                 print(f"  error: --mod needs --on with any of {', '.join(MODIFIER_TARGETS)}")
                 sys.exit(2)
-            if not re.match(r"^[+-](\d*d\d+|\d+)$", mod.strip().lower()):
+            if not re.fullmatch(r"[+-](?:[0-9]*d[1-9][0-9]*|[0-9]+)", mod.strip().lower()):
                 print(f"  error: bad modifier '{mod}' — use +1d4 / -1d4 / +2")
                 sys.exit(2)
             effect["modifier"] = {"value": mod.strip().lower(), "applies": applies}
-
-        # Replace any existing effect with same name
-        ent["effects"] = [e for e in ent["effects"] if e["name"].lower() != spell.lower()]
-        ent["effects"].append(effect)
-
-        # Mirror concentration into the concentrate field
+        owner = (source or entity_name).lower()
         if is_conc:
-            old = ent.get("concentration")
-            ent["concentration"] = spell
-            if old and old.lower() != spell.lower():
-                print(f"  {entity_name}: dropped concentration on '{old}'")
-            _send_announce(f"{entity_name} — concentrating on {spell}")
-
-        rem = _fmt_effect(effect)
-        conc_tag = " [conc]" if is_conc else ""
-        mod_tag = f" [{effect['modifier']['value']} on {', '.join(effect['modifier']['applies'])}]" if effect.get("modifier") else ""
-        print(f"  + {entity_name}: {spell}{conc_tag}{mod_tag} · {rem}")
-        _save(campaign, state)
-
+            caster = _entity(state, source or entity_name)
+            _set_concentration(state, caster, spell)
+            effect["source"] = caster["name"]
+            _send_announce(f"{caster['name']} — concentrating on {spell}")
+        ent["effects"] = [e for e in ent["effects"] if not (
+            e["name"].casefold() == spell.casefold() and
+            bool(e.get("concentration")) == is_conc and
+            (not is_conc or _source(e, ent) == owner))]
+        ent["effects"].append(effect)
+        print(f"  + {entity_name}: {spell} · {_fmt_effect(effect)}")
     elif action == "end":
         if not spell:
-            print("  error: effect end requires <entity> <spell>")
-            return
-        before = len(ent["effects"])
-        removed = [e for e in ent["effects"] if e["name"].lower() == spell.lower()]
-        ent["effects"] = [e for e in ent["effects"] if e["name"].lower() != spell.lower()]
-        if not removed:
-            print(f"  ({entity_name} has no active effect '{spell}')")
-            _save(campaign, state)
-            return
-        was_conc = any(e.get("concentration") for e in removed)
-        if was_conc and (ent.get("concentration") or "").lower() == spell.lower():
-            ent["concentration"] = None
-            _send_announce(f"{entity_name} — concentration on {spell} ends")
-            print(f"  - {entity_name}: {spell} ends (concentration broken)")
-        else:
+            raise SystemExit("effect end requires a spell")
+        removed = [e for e in ent["effects"] if e["name"].casefold() == spell.casefold()
+                   and (not source or (e.get("concentration") and _source(e, ent) == source.lower()))]
+        ent["effects"] = [e for e in ent["effects"] if e not in removed]
+        _release_last_grants(state, {(_source(e, ent), e["name"].casefold())
+                                     for e in removed if e.get("concentration")})
+        print(f"  {entity_name}: {spell} {'ends' if removed else '(no matching effect)'}")
+        if removed:
             _send_announce(f"{entity_name} — {spell} ends")
-            print(f"  - {entity_name}: {spell} ends")
-        _save(campaign, state)
-
-    elif action == "tick":
-        # Advance one round for this entity — decrement rounds, flag expired
-        effects = ent.get("effects", [])
-        kept, expired = [], []
-        time_expired = []
-
-        for e in effects:
-            dt = e.get("duration_type")
-            if dt == "rounds":
-                e = dict(e)
-                e["duration_remaining"] = max(0, e.get("duration_remaining", 1) - 1)
-                if e["duration_remaining"] <= 0:
-                    expired.append(e)
-                else:
-                    kept.append(e)
-            elif dt in ("minutes", "hours"):
-                # In-game time, advanced by `effect advance` — a turn passing
-                # does not spend it. Only an already-spent one expires here.
-                if _remaining_minutes(e) <= 0:
-                    time_expired.append(e)
-                else:
-                    kept.append(e)
-            else:
-                kept.append(e)
-
-        all_expired = expired + time_expired
-        ent["effects"] = kept
-
-        if not all_expired and not kept:
-            # Nothing to report
-            _save(campaign, state)
-            return
-
-        # Print tick summary
-        if kept:
-            lines = [f"⧗ {e['name']} · {_fmt_effect(e)}" for e in kept]
-            print(f"  {entity_name} — effects: {', '.join(lines)}")
-
-        for e in all_expired:
-            was_conc = e.get("concentration", False)
-            spell_name = e["name"]
-            if was_conc and (ent.get("concentration") or "").lower() == spell_name.lower():
-                ent["concentration"] = None
-                _send_announce(f"{entity_name} — {spell_name} expired (concentration ends)")
-                print(f"  ! {entity_name}: {spell_name} EXPIRED — concentration ends")
-            else:
-                _send_announce(f"{entity_name} — {spell_name} expired")
-                print(f"  ! {entity_name}: {spell_name} EXPIRED")
-
-        _save(campaign, state)
-
-    else:
-        print(f"  error: unknown effect action '{action}' — use start / end / tick / advance")
+    _save(campaign, state)
 
 
 # Seconds per combat round, for converting time spent outside combat into
@@ -366,11 +389,7 @@ ROUND_SECONDS = {"brp": 12}
 
 
 def _round_seconds(campaign: str) -> int:
-    try:
-        from paths import campaign_system
-        return ROUND_SECONDS.get(campaign_system(campaign), 6)
-    except Exception:
-        return 6
+    return ROUND_SECONDS.get(campaign_system(campaign).lower(), 6)
 
 
 def parse_advance(amount: str) -> "int | None":
@@ -386,55 +405,48 @@ def parse_advance(amount: str) -> "int | None":
         return None
 
 
+def _spend_time(state: dict, elapsed: dict, round_seconds: int,
+                end_concentration: bool = False, quiet: bool = False) -> dict:
+    expired, removed = [], set()
+    for key, seconds in elapsed.items():
+        ent = state[key]
+        kept = []
+        if ent.get("effects") or ent.get("concentration"):
+            ent["effects_managed"] = True
+        for effect in map(_migrate, ent.get("effects", [])):
+            done = end_concentration and effect.get("concentration")
+            unit = effect.get("duration_type")
+            if unit == "rounds":
+                left = max(0, effect.get("duration_remaining", 0) - seconds // round_seconds)
+                effect["duration_remaining"] = left
+                done = done or left == 0
+            elif unit in ("minutes", "hours"):
+                left = max(0, _remaining_seconds(effect) - seconds)
+                effect.update(remaining_seconds=left, remaining_minutes=math.ceil(left / 60))
+                done = done or left == 0
+            if not done:
+                kept.append(effect)
+                continue
+            if effect.get("concentration"):
+                removed.add((_source(effect, ent), effect["name"].casefold()))
+            expired.append((ent["name"], effect["name"]))
+            if not quiet:
+                print(f"  ! {ent['name']}: {effect['name']} EXPIRED")
+                _send_announce(f"{ent['name']} — {effect['name']} expired")
+        ent["effects"] = kept
+        if end_concentration:
+            ent["concentration"] = None
+    _release_last_grants(state, removed)
+    return {"expired": expired, "running": sum(len(e.get("effects", [])) for e in state.values())}
+
+
 def advance_time(campaign: str, minutes: int, end_concentration: bool = False,
                  quiet: bool = False) -> dict:
-    """Spend `minutes` of in-game time on every tracked effect.
-
-    Minute/hour effects count down by `minutes`; round effects by the rounds
-    that much time contains. Anything that reaches zero expires, and a
-    concentration effect that expires ends the concentration it carried.
-    Conditions and death saves are untouched — time passing does not cure
-    them. `end_concentration` (a long rest: sleep ends concentration) ends
-    every concentration effect and clears the concentration field.
-    """
     state = _load(campaign)
-    summary = {"expired": [], "running": 0}
     if not state or minutes < 0:
-        return summary
-    rounds = (minutes * 60) // _round_seconds(campaign)
-
-    for ent in state.values():
-        name = ent.get("name", "?")
-        ent.setdefault("effects", [])
-        kept = []
-        for e in (_migrate(x) for x in ent["effects"]):
-            dt = e.get("duration_type")
-            expired = False
-            if dt == "rounds":
-                e["duration_remaining"] = max(0, e.get("duration_remaining", 0) - rounds)
-                expired = e["duration_remaining"] <= 0
-            elif dt in ("minutes", "hours"):
-                e["remaining_minutes"] = max(0, _remaining_minutes(e) - minutes)
-                expired = e["remaining_minutes"] <= 0
-            if end_concentration and e.get("concentration"):
-                expired = True
-            if expired:
-                summary["expired"].append((name, e["name"]))
-                if e.get("concentration") and \
-                        (ent.get("concentration") or "").lower() == e["name"].lower():
-                    ent["concentration"] = None
-                if not quiet:
-                    print(f"  ! {name}: {e['name']} EXPIRED")
-                    _send_announce(f"{name} — {e['name']} expired")
-            else:
-                kept.append(e)
-        ent["effects"] = kept
-        summary["running"] += len(kept)
-        if end_concentration and ent.get("concentration"):
-            if not quiet:
-                print(f"  {name}: concentration on '{ent['concentration']}' ends")
-            ent["concentration"] = None
-
+        return {"expired": [], "running": 0}
+    summary = _spend_time(state, dict.fromkeys(state, minutes * 60), _round_seconds(campaign),
+                          end_concentration, quiet)
     _save(campaign, state)
     if not quiet:
         print(f"  +{minutes} min in-game: {len(summary['expired'])} effect(s) "
@@ -447,6 +459,9 @@ def cmd_condition(campaign: str, entity_name: str, action: str, condition: str =
     ent   = _entity(state, entity_name)
     conds = ent["conditions"]
 
+    if (action == "add" and ent.get("concentration") and campaign_system(campaign) == "dnd5e"
+            and condition.lower() in {"incapacitated", "paralyzed", "petrified", "stunned", "unconscious"}):
+        _set_concentration(state, ent, None)
     if action == "add" and condition.lower() in ("exhausted", "exhaustion"):
         ent["exhaustion"] = min(6, ent.get("exhaustion", 0) + 1)
         if "exhausted" not in conds:
@@ -455,6 +470,7 @@ def cmd_condition(campaign: str, entity_name: str, action: str, condition: str =
         _send_announce(f"{entity_name} → Exhaustion {ent['exhaustion']}")
         print(f"  + {entity_name}: exhaustion level {ent['exhaustion']}")
         if ent["exhaustion"] >= 6:
+            _set_concentration(state, ent, None)
             print(f"  ✗ {entity_name}: exhaustion 6 — the character dies")
 
     elif action == "remove" and condition.lower() in ("exhausted", "exhaustion"):
@@ -505,7 +521,7 @@ def cmd_concentrate(campaign: str, entity_name: str, spell_or_break: str) -> Non
 
     if spell_or_break.lower() == "break":
         old = ent.get("concentration")
-        ent["concentration"] = None
+        _set_concentration(state, ent, None)
         if old:
             _send_announce(f"{entity_name} — concentration on {old} broken")
             print(f"  {entity_name}: concentration on '{old}' broken")
@@ -514,7 +530,7 @@ def cmd_concentrate(campaign: str, entity_name: str, spell_or_break: str) -> Non
     else:
         spell = spell_or_break
         old   = ent.get("concentration")
-        ent["concentration"] = spell
+        _set_concentration(state, ent, spell)
         if old and old != spell:
             _send_announce(f"{entity_name} — {old} ends, concentrating on {spell}")
             print(f"  {entity_name}: dropped '{old}', now concentrating on '{spell}'")
@@ -543,6 +559,7 @@ def cmd_saves(campaign: str, entity_name: str, action: str) -> None:
     elif action == "failure":
         saves["failures"] = min(3, saves["failures"] + 1)
         if saves["failures"] >= 3:
+            _set_concentration(state, ent, None)
             msg = f"{entity_name} — 3 FAILURES: character is DEAD"
             _send_announce(f"✗ {msg}")
             print(f"  ✗ {msg}")
@@ -636,9 +653,12 @@ def cmd_clear(campaign: str, clear_all: bool = False) -> None:
     and resets death saves (never erasing 3-failure death / exhaustion 6).
     """
     state = _load(campaign)
+    state.completed_round = 0
     kept_total = 0
     for ent in state.values():
         _entity(state, ent["name"])
+        if ent.get("effects") or ent.get("concentration"):
+            ent["effects_managed"] = True
         if clear_all:
             ent["conditions"] = []
             ent["effects"] = []
@@ -650,10 +670,13 @@ def cmd_clear(campaign: str, clear_all: bool = False) -> None:
             ent["effects"] = [_migrate(e) for e in ent.get("effects", [])
                               if e.get("duration_type") != "rounds"]
         kept_total += len(ent["effects"])
-        held = {e["name"].lower() for e in ent["effects"] if e.get("concentration")}
-        if (ent.get("concentration") or "").lower() not in held:
-            ent["concentration"] = None
+        ent["effect_round"] = 0
         _push_conditions(ent["name"], ent["conditions"])
+    held = {(_source(e, ent), e["name"].casefold()) for ent in state.values()
+            for e in ent["effects"] if e.get("concentration")}
+    for key, ent in state.items():
+        if (key, (ent.get("concentration") or "").casefold()) not in held:
+            ent["concentration"] = None
     _save(campaign, state)
     scope = "all state" if clear_all else "conditions and concentration"
     print(f"  Cleared {scope} for {len(state)} entities.")
@@ -708,7 +731,7 @@ def main() -> None:
 
     # effect
     eff = sub.add_parser("effect", help="Track timed effects (rounds/minutes/hours/indefinite)")
-    eff.add_argument("action", choices=["start", "end", "tick", "advance"])
+    eff.add_argument("action", choices=["start", "end", "round", "tick", "advance"])
     eff.add_argument("entity", help="Entity name (for advance: the time, e.g. 30 / 30m / 8h)")
     eff.add_argument("spell", nargs="?", default="",
                      help="Spell or ability name")
@@ -716,6 +739,7 @@ def main() -> None:
                      help="Duration: 10r / 60m / 8h / indef")
     eff.add_argument("conc", nargs="?", default="",
                      help="Pass 'conc' to mark as concentration")
+    eff.add_argument("--source", default="", help="Concentrating caster (defaults to the target)")
     eff.add_argument("--mod", default="",
                      help="Typed modifier the effect grants, e.g. +1d4 (Bless) or -1d4 (Bane)")
     eff.add_argument("--on", default="",
@@ -754,19 +778,29 @@ def main() -> None:
     clr.add_argument("--all", action="store_true",
                      help="Also clear death saves (never a dead character's)")
 
-    args = p.parse_args()
+    argv = sys.argv[1:]
+    # argparse treats a detached negative dice expression as another flag.
+    for i in range(len(argv) - 1):
+        if argv[i] == "--mod" and re.fullmatch(r"-[0-9]*[dD][0-9]+", argv[i + 1]):
+            argv[i:i + 2] = ["--mod=" + argv[i + 1]]
+            break
+    args = p.parse_args(argv)
+    if not args.cmd:
+        p.print_help()
+        return
+    try:
+        with (contextlib.nullcontext() if args.cmd == "status" else tracker_lock(args.campaign)):
+            _run(args)
+    except (OSError, ValueError) as exc:
+        p.exit(2, f"tracker.py: {exc}\n")
 
-    if args.cmd == "effect" and args.action == "advance":
-        minutes = parse_advance(args.entity)
-        if minutes is None or minutes < 0:
-            print(f"  error: bad time '{args.entity}' — use 30 / 30m / 8h")
-            sys.exit(2)
-        advance_time(args.campaign, minutes)
-    elif args.cmd == "effect":
+
+def _run(args):
+    if args.cmd == "effect":
         cmd_effect(args.campaign, args.action, args.entity,
                    spell=args.spell, duration=args.duration,
                    is_conc=(args.conc.lower() == "conc"),
-                   mod=args.mod, on=args.on)
+                   mod=args.mod, on=args.on, source=args.source)
     elif args.cmd == "rest":
         cmd_rest(args.campaign, args.type, unfed=args.unfed, ineligible=args.ineligible)
     elif args.cmd == "condition":
@@ -779,8 +813,6 @@ def main() -> None:
         cmd_status(args.campaign, args.entity)
     elif args.cmd == "clear":
         cmd_clear(args.campaign, getattr(args, "all", False))
-    else:
-        p.print_help()
 
 
 if __name__ == "__main__":

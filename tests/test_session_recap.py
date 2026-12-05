@@ -167,3 +167,60 @@ def test_completed_recap_is_preserved_across_loads(tmp_path, monkeypatch):
     run("begin")
     run("discard")
     assert sqlite3.connect(history).execute("SELECT count(*) FROM sessions").fetchone()[0] == 2
+
+
+def test_overlapping_conversations_migrate_and_keep_their_own_opening(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("AGY_GM_DATA_OVERRIDE", str(tmp_path))
+    monkeypatch.delenv("AGY_CONVERSATION_ID", raising=False)
+    campaign = tmp_path / "campaigns/table"
+    (campaign / "characters").mkdir(parents=True)
+    (campaign / "state.md").write_text("game", encoding="utf-8")
+    sheet = campaign / "characters/Ada.md"
+    def hp(value):
+        sheet.write_text(f"# Ada\n- **HP:** {value} / 20\n", encoding="utf-8")
+    def run(action, *args):
+        return subprocess.check_output([sys.executable, "-B", str(REPO / "scripts/session_recap.py"),
+                                        action, "--campaign", "table", *args], text=True, encoding="utf-8")
+    def recap(*args):
+        return json.loads(run("diff", "--json", *args))["summary"]
+
+    hp(20)
+    seed = json.dumps(sr.snapshot_party(campaign))
+    history = campaign / ".recap/history.sqlite3"
+    history.parent.mkdir()
+    with sqlite3.connect(history) as db:
+        db.execute("CREATE TABLE sessions(id INTEGER PRIMARY KEY, start TEXT NOT NULL, end TEXT)")
+        db.execute("INSERT INTO sessions(start,end) VALUES(?,?)", (seed, seed))
+        db.execute("INSERT INTO sessions(start) VALUES(?)", (seed,))
+    hp(15)
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(lambda _: run("begin", "--session-id", "A"), range(4)))
+    hp(12)
+    run("begin", "--session-id", "B")
+    hp(9)
+    run("end", "--session-id", "B")
+    assert "12→9 HP" in recap("--session-id", "B")
+    run("begin", "--session-id", "cancel")
+    run("discard", "--session-id", "cancel")
+    hp(3)
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        list(workers.map(lambda _: run("end", "--session-id", "A"), range(3)))
+    assert "15→3 HP" in recap("--session-id", "A")
+    assert "12→9 HP" in recap("--session-id", "B")
+    assert "15→3 HP" in recap("--latest")
+    assert not recap("--session-id", "cancel")
+    with sqlite3.connect(history) as db:
+        assert db.execute("SELECT count(*) FROM sessions WHERE owner='A'").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM sessions WHERE owner='' AND end IS NULL").fetchone() == (1,)
+
+    manual = run("begin", "--new-session").strip()
+    assert manual
+    monkeypatch.setenv("AGY_CONVERSATION_ID", manual)
+    hp(1)
+    run("end")
+    assert "3→1 HP" in recap()

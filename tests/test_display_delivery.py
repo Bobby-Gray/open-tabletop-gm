@@ -205,3 +205,34 @@ def test_turn_cli_updates_live_sidebar_once_per_actor_turn(display, monkeypatch)
         {"name": "Shield", "duration_type": "rounds", "duration_remaining": 1, "concentration": True}]}]}))
     push("--turn-current", names[1])
     assert rounds(names[1]) == []
+
+
+def test_sidebar_uses_tracker_game_time_across_turns_and_reopen(display):
+    mod, root = display
+    client = mod.app.test_client()
+    campaign = root / "campaigns/clock"
+    campaign.mkdir(parents=True)
+    (campaign / "state.md").write_text("**System Module:** brp", encoding="utf-8")
+    def tracker(*args):
+        subprocess.run([sys.executable, "-B", str(ROOT / "scripts/tracker.py"), "-c", "clock", *args],
+                       check=True, capture_output=True)
+    def push(**kwargs):
+        assert client.post("/stats", json=kwargs).status_code == 204
+    def remaining():
+        return mod._current_stats["players"][0]["effects"][0]["remaining_seconds"]
+    tracker("effect", "start", "Ada", "Ward", "1m")
+    assert client.post("/chunk", json={"campaign": "clock"}).status_code == 204
+    push(players=[{"name": "Ada"}, {"name": "Bo"}])
+    assert remaining() == 60
+    push(turn_order={"current": "Bo", "order": ["Ada", "Bo"], "round": 1})
+    push(turn_order={"current": "Ada", "round": 2})
+    assert remaining() == 60
+    tracker("effect", "round", "1")
+    push(refresh_effects=True, expected_campaign="clock")
+    assert remaining() == 48
+    tracker("effect", "round", "1")
+    mod._load_stats()
+    assert remaining() == 48
+    tracker("effect", "round", "5")
+    push(refresh_effects=True, expected_campaign="clock")
+    assert mod._current_stats["players"][0]["effects"] == []
