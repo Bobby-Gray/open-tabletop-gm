@@ -64,7 +64,7 @@ Usage:
     # Combat ended — clear turn order:
     python3 push_stats.py --turn-clear
 
-    # Clear all text + stats (use on /dnd load — token-aware, works in LAN mode):
+    # Clear all text and stats for the registered campaign (including in LAN mode):
     python3 push_stats.py --clear
 """
 
@@ -77,10 +77,14 @@ import time
 import urllib.request
 
 _DISPLAY_DIR = os.path.dirname(os.path.abspath(__file__))
-_SCHEME_FILE = os.path.join(_DISPLAY_DIR, ".scheme")
-_SCHEME = open(_SCHEME_FILE, encoding="utf-8").read().strip() if os.path.exists(_SCHEME_FILE) else "http"
-FLASK_URL  = f"{_SCHEME}://localhost:5001/stats"
-TOKEN_FILE = os.path.join(_DISPLAY_DIR, ".token")
+if _DISPLAY_DIR not in sys.path:
+    sys.path.insert(0, _DISPLAY_DIR)
+sys.dont_write_bytecode = True
+from runtime_paths import client_connection, rt
+BASE_URL, INSTANCE_ID = client_connection()
+_SCHEME = BASE_URL.split(":", 1)[0]
+FLASK_URL = BASE_URL + "/stats"
+TOKEN_FILE = rt(".token")
 TIMEOUT    = 2.0
 
 # SSL context — only used when running HTTPS (self-signed cert)
@@ -100,7 +104,7 @@ def _read_token() -> str:
 
 
 def _send(url: str, data: bytes, token: str) -> None:
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-GM-Instance": INSTANCE_ID}
     if token:
         headers["X-DND-Token"] = token
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
@@ -157,11 +161,11 @@ def main() -> None:
     parser.add_argument("--turn-current", metavar="NAME",
                         help="Advance the turn pointer to this combatant name")
     parser.add_argument("--turn-round", metavar="N", type=int,
-                        help="Set the current round number")
+                        help="Set the round number. Pair with --turn-current to start that actor’s new round.")
     parser.add_argument("--turn-clear", action="store_true",
                         help="Clear the turn order (combat ended)")
     parser.add_argument("--replace-players", action="store_true",
-                        help="Replace the entire player list (use on /dnd load to clear stale characters)")
+                        help="Replace the entire player list when loading a campaign")
     parser.add_argument("--clear", action="store_true",
                         help="Clear all text and stats on the display (token-aware; safe in LAN mode)")
     parser.add_argument("--world-time", metavar="JSON",
@@ -274,14 +278,14 @@ def main() -> None:
             print(f"Invalid turn-order JSON: {e}", file=sys.stderr)
             sys.exit(1)
 
-    if args.turn_current:
-        # Partial update: just advance the pointer
-        payload["turn_order"] = {"current": args.turn_current}
-        if args.turn_round:
-            payload["turn_order"]["round"] = args.turn_round
-
-    if args.turn_round and not args.turn_current:
-        payload["turn_order"] = {"round": args.turn_round}
+    if not args.turn_clear and (args.turn_current or args.turn_round is not None):
+        turn = payload.setdefault("turn_order", {})
+        if not isinstance(turn, dict):
+            parser.error("Combining turn flags requires a turn-order object")
+        if args.turn_current:
+            turn["current"] = args.turn_current
+        if args.turn_round is not None:
+            turn["round"] = args.turn_round
 
     if args.turn_clear:
         payload["turn_order"] = None

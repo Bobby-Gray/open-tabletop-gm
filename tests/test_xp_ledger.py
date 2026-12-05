@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("xp", ROOT / "systems" / "dnd5e" / "xp.py")
@@ -35,13 +37,13 @@ _spec.loader.exec_module(xp)
 class LedgerTests(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
-        self.base = pathlib.Path(self._d.name)
-        self._orig = xp.CAMPAIGNS_DIR
-        xp.CAMPAIGNS_DIR = self.base
+        self.base = pathlib.Path(self._d.name) / "campaigns"
+        self.env = mock.patch.dict(os.environ, {"AGY_GM_DATA_OVERRIDE": self._d.name})
+        self.env.start()
         (self.base / "c" / "characters").mkdir(parents=True)
 
     def tearDown(self):
-        xp.CAMPAIGNS_DIR = self._orig
+        self.env.stop()
         self._d.cleanup()
 
     def _rows(self):
@@ -73,7 +75,8 @@ class LedgerTests(unittest.TestCase):
 
     def test_a_ledger_write_failure_never_costs_the_award(self):
         """The XP is already on the sheet by the time this runs."""
-        xp.CAMPAIGNS_DIR = pathlib.Path("/proc/nonexistent-and-unwritable")
+        os.environ["AGY_GM_DATA_OVERRIDE"] = str(self.base / "file")
+        (self.base / "file").touch()
         try:
             xp._record_award("c", [{"name": "A", "awarded": 1,
                                     "total_after": 1}], note="x")

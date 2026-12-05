@@ -85,13 +85,21 @@ produce a sheet that is quietly missing its bonuses.
 ```bash
 python3 systems/dnd5e/character.py calc --class fighter --level 1 \
     STR=15 DEX=10 CON=14 INT=9 WIS=11 CHA=13 \
+    --armor chain-mail --shield --fighting-style defense \
     --proficient STR CON Athletics Intimidation
 
 python3 systems/dnd5e/character.py calc --class cleric --level 1 \
     --race dwarf --subrace hill-dwarf \
     STR=15 DEX=10 CON=14 INT=9 WIS=13 CHA=11
 
-python3 systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2
+# 2024 rules use Background ability increases (+2/+1 or +1/+1/+1):
+python3 systems/dnd5e/character.py calc --class fighter --level 1 \
+    --background soldier --background-asi STR=2,CON=1 \
+    STR=15 DEX=13 CON=14 INT=8 WIS=12 CHA=10
+
+python3 systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2 --campaign <name>
+python3 systems/dnd5e/character.py hitdie --die d10 --con-mod 2 --hp 9 --max-hp 20 --remaining 3 --campaign <name>
+python3 systems/dnd5e/character.py rest long --level 5 --hd-remaining 1 --hp 9 --max-hp 38 --campaign <name>
 python3 systems/dnd5e/character.py xp --level 1 --gained 150
 ```
 
@@ -182,6 +190,13 @@ python3 systems/dnd5e/sync_srd.py           # rebuild if upstream has new commit
 python3 systems/dnd5e/sync_srd.py --force   # always rebuild
 python3 systems/dnd5e/build_srd.py --status # show current dataset metadata
 ```
+
+---
+
+## 2024 Weapon Mastery & Active Effects
+
+- **2024 Weapon Mastery:** Pass `--mastery <property>` (plus `--ability-mod`, `--prof`, `--topple-dc`, `--target-con-save`) to `scripts/combat.py attack`, or run `python3 scripts/combat.py masteries` / `python3 scripts/combat.py mastery <property>`. Mastery options only apply when system is `dnd5e`.
+- **Tracked Modifiers (`--effects`):** Track Bless/Bane/etc. via `tracker.py -c <campaign> effect start <actor> Bless 1m conc --mod +1d4 --on attack,save` and apply automatically via `--effects <actor> -c <campaign>` on `scripts/dice.py` and `scripts/combat.py attack`.
 
 ---
 

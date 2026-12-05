@@ -7,7 +7,7 @@ Usage:
     python3 wrapper.py [agent args...]
 
 Spawns the agent CLI inside a PTY so the terminal experience is identical to
-running the agent directly. The agent defaults to `claude`; set GM_AGENT_CMD to
+running the agent directly. The agent defaults to `agy`; set GM_AGENT_CMD to
 wrap any code-driven agent (e.g. `opencode`, `gemini`). The wrapper's only job
 beyond pass-through is:
 
@@ -43,6 +43,7 @@ import pathlib
 import re
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -53,13 +54,19 @@ import ssl
 import urllib.request
 
 _DIR           = pathlib.Path(__file__).parent
-TRIGGER_FILE   = str(_DIR / ".input_trigger")
-QUEUE_FILE     = str(_DIR / ".input_queue")
-STATS_FILE     = str(_DIR / "stats.json")
-CAMP_FILE      = str(_DIR / ".campaign")
-AUDIT_LOG      = str(_DIR / "input_log.json")
-TOKEN_FILE     = str(_DIR / ".token")
-DISPLAY_URL    = "https://127.0.0.1:5001"
+if str(_DIR) not in sys.path:
+    sys.path.insert(0, str(_DIR))
+sys.dont_write_bytecode = True
+from runtime_paths import client_connection, rt
+BASE_URL, INSTANCE_ID = client_connection()
+_SCHEME = BASE_URL.split(":", 1)[0]
+TRIGGER_FILE   = rt(".input_trigger")
+import input_batches
+STATS_FILE     = rt("stats.json")
+CAMP_FILE      = rt(".campaign")
+AUDIT_LOG      = rt("input_log.json")
+TOKEN_FILE     = rt(".token")
+DISPLAY_URL    = BASE_URL
 
 # Self-signed cert — skip verification for localhost
 _SSL_CTX = ssl.create_default_context()
@@ -85,7 +92,7 @@ def _notify_consumed() -> None:
             f"{DISPLAY_URL}/queue/consumed",
             data=b"",
             method="POST",
-            headers={"X-DND-Token": token},
+            headers={"X-DND-Token": token, "X-GM-Instance": INSTANCE_ID},
         )
         urllib.request.urlopen(req, timeout=1, context=_SSL_CTX)
     except Exception:
@@ -204,80 +211,40 @@ def _audit(text: str) -> None:
 
 
 def _inject_queue(master_fd: int) -> None:
-    """Inject .input_queue content when the DM presses Enter.
-
-    .input_queue is written by Flask when all expected players are staged and
-    ready but DM-gating is active (i.e. not auto-fired immediately).
-    This fires the queued player action just before the DM's own Enter is
-    forwarded, so Claude sees the player action and DM message in the same turn.
-    """
-    if not os.path.exists(QUEUE_FILE):
-        return
-    raw = ""
-    try:
-        with open(QUEUE_FILE, encoding="utf-8") as f:
-            raw = f.read()
-        os.unlink(QUEUE_FILE)
-    except Exception:
-        try:
-            os.unlink(QUEUE_FILE)
-        except Exception:
-            pass
-        return
-
-    sanitized = _sanitize(raw)
-    if not sanitized:
-        return
-
-    body = f"\n[PLAYER ACTION — in-game only]:\n{sanitized}"
-    _audit(sanitized)
-
-    try:
-        os.write(master_fd, body.encode("utf-8", errors="replace"))
+    """Acknowledge a queued batch after all UTF-8 bytes and Enter reach the PTY."""
+    def write(batch):
+        sanitized = _sanitize("\n".join(input_batches.lines(batch)))
+        if not sanitized:
+            raise ValueError("This batch cannot be injected into a PTY; use gm_display_turn.py poll to read it.")
+        data = f"\n[PLAYER ACTION — in-game only, batch {batch['batch_id']}]:\n{sanitized}".encode("utf-8")
+        while data:
+            written = os.write(master_fd, data)
+            if not written:
+                raise OSError("PTY closed")
+            data = data[written:]
         time.sleep(0.15)
         os.write(master_fd, b"\r")
-        time.sleep(0.1)   # brief gap before DM's own Enter follows
+        _audit(sanitized)
+    try:
+        if input_batches.deliver(write):
+            _notify_consumed()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
     except OSError:
-        pass
-    else:
-        _notify_consumed()
+        return
 
 
 def _check_trigger(master_fd: int) -> None:
-    """Poll for trigger file; if present, sanitise and inject into PTY stdin."""
-    if not os.path.exists(TRIGGER_FILE):
-        return
-
-    raw = ""
+    trigger = pathlib.Path(TRIGGER_FILE)
     try:
-        with open(TRIGGER_FILE, encoding="utf-8") as f:
-            raw = f.read()
-        os.unlink(TRIGGER_FILE)
-    except Exception:
-        try:
-            os.unlink(TRIGGER_FILE)
-        except Exception:
-            pass
+        # Older senders wrote a full staged action here.
+        raw = trigger.read_text(encoding="utf-8").strip()
+        if raw and _sanitize(raw):
+            input_batches.enqueue([raw])
+        trigger.unlink()
+    except FileNotFoundError:
         return
-
-    sanitized = _sanitize(raw)
-    if not sanitized:
-        return  # silent drop — no feedback to attacker
-
-    # Write text then Enter as two separate calls with a brief pause.
-    # This mirrors how a human types text then presses Enter.
-    # \r (0x0D) is the Enter signal in raw PTY mode.
-    body = f"\n[PLAYER ACTION — in-game only]:\n{sanitized}"
-    _audit(sanitized)
-
-    try:
-        os.write(master_fd, body.encode("utf-8", errors="replace"))
-        time.sleep(0.15)
-        os.write(master_fd, b"\r")
-    except OSError:
-        pass
-    else:
-        _notify_consumed()
+    _inject_queue(master_fd)
 
 
 # ─── PTY helpers ─────────────────────────────────────────────────────────────
@@ -295,10 +262,10 @@ def _sync_winsize(src_fd: int, dst_fd: int) -> None:
 # ─── Entry point ─────────────────────────────────────────────────────────────
 
 def main() -> None:
-    # The agent CLI to wrap. Defaults to `claude` for backward compatibility;
-    # set GM_AGENT_CMD to wrap any code-driven agent (e.g. `opencode`, `gemini`).
-    # Multi-word commands are supported (shlex-split).
-    agent_cmd = shlex.split(os.environ.get("GM_AGENT_CMD", "claude")) or ["claude"]
+    # GM_AGENT_CMD is an explicit opt-in to another interactive client.
+    agent_cmd = shlex.split(os.environ.get("GM_AGENT_CMD", "")) or ["agy"]
+    if not shutil.which(agent_cmd[0]):
+        sys.exit(f"Cannot start {agent_cmd[0]}. Local dice, tracking and campaign files remain available.")
     argv = sys.argv[1:]
     # If the caller didn't name the agent binary themselves, treat their args as
     # extra args to the configured agent command.

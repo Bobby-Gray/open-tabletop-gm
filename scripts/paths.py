@@ -1,22 +1,30 @@
 """
-paths.py — canonical path resolution for open-tabletop-gm campaign and character data.
+paths.py — canonical path resolution for agy-tabletop-gm campaign and character data.
 
 All scripts that need to locate campaign or character files should import from
-here rather than hardcoding ~/open-tabletop-gm/. Set GM_CAMPAIGN_ROOT to move
-your data anywhere — iCloud, Dropbox, network share, etc. Defaults to
-~/open-tabletop-gm.
+here rather than hardcoding ~/agy-tabletop-gm/. Set AGY_GM_CAMPAIGN_ROOT (or legacy
+GM_CAMPAIGN_ROOT) to move your data anywhere — iCloud, Dropbox, network share,
+etc. Defaults to ~/agy-tabletop-gm (with transparent fallback to ~/open-tabletop-gm).
 
 Usage:
     from paths import campaigns_dir, characters_dir, campaign_dir, find_campaign
 
 Environment:
-    GM_CAMPAIGN_ROOT    Root of campaign data tree. Default: ~/open-tabletop-gm
-                        Example: export GM_CAMPAIGN_ROOT=~/Dropbox/gm
+    AGY_GM_CAMPAIGN_ROOT  Root of campaign data tree. Default: ~/agy-tabletop-gm
+                          Example: export AGY_GM_CAMPAIGN_ROOT=~/Dropbox/gm
+    GM_CAMPAIGN_ROOT      Legacy alias for AGY_GM_CAMPAIGN_ROOT.
+    AGY_GM_RUNTIME_DIR    Writable runtime state dir (display certs/tokens/queues).
+                          Falls back to GM_RUNTIME_DIR, PLUGIN_DATA,
+                          CLAUDE_PLUGIN_DATA, else <data-root>/.runtime.
+    AGY_GM_PLUGIN_ROOT    Optional override for installed code root (must hold scripts/).
 """
+from __future__ import annotations
 
+import json
 import os
 import pathlib
-import shutil
+import stat
+import tempfile
 import sys
 
 # ── Non-English console safety ───────────────────────────────────────────────
@@ -38,29 +46,269 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 
 
 def _default_root() -> pathlib.Path:
-    """Where campaigns live when GM_CAMPAIGN_ROOT is unset.
+    """Where campaigns live when AGY_GM_CAMPAIGN_ROOT / GM_CAMPAIGN_ROOT are unset.
 
     Resolved lazily and defensively. `expanduser()` raises RuntimeError when no
     home directory can be determined — which happens on Windows whenever
     USERPROFILE is absent, including under a stripped subprocess environment.
-    Computing it eagerly at import meant this module could not be IMPORTED on
-    such a machine, even when GM_CAMPAIGN_ROOT was set and this value would
-    never have been used.
     """
+    try:
+        return pathlib.Path("~/agy-tabletop-gm").expanduser()
+    except RuntimeError:
+        return pathlib.Path.cwd() / "agy-tabletop-gm"
+
+
+def _legacy_default_root() -> pathlib.Path:
+    """Return the pre-agy default root (`~/open-tabletop-gm`) safely."""
     try:
         return pathlib.Path("~/open-tabletop-gm").expanduser()
     except RuntimeError:
         return pathlib.Path.cwd() / "open-tabletop-gm"
 
 
+PROJECT_CONFIG_NAME = "agy-gm-project.json"
+AGENT_DOTDIRS = (".agents", ".agent", ".gemini")
+
+
+def _custom_root_raw() -> str:
+    return (
+        os.environ.get("AGY_GM_CAMPAIGN_ROOT", "").strip()
+        or os.environ.get("GM_CAMPAIGN_ROOT", "").strip()
+    )
+
+
+def read_json(file: pathlib.Path) -> dict:
+    if file.is_symlink():
+        raise ValueError(f"Unexpected symlink: {file}")
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"Invalid JSON in {file}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected an object in {file}")
+    return data
+
+
+def write_bytes_atomic(file: pathlib.Path, payload: bytes) -> None:
+    if file.is_symlink():
+        raise ValueError(f"Unexpected symlink: {file}")
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=file.parent, delete=False) as out:
+            temp = pathlib.Path(out.name)
+            if file.exists():
+                os.chmod(temp, stat.S_IMODE(file.stat().st_mode))
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+        temp.replace(file)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def write_json(file: pathlib.Path, data: dict) -> None:
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    write_bytes_atomic(file, payload.encode("utf-8", errors="backslashreplace"))
+
+
+def read_project_config(file: pathlib.Path) -> dict:
+    cfg = read_json(file)
+    if "data_root" in cfg and not isinstance(cfg["data_root"], str):
+        raise ValueError(f"Expected a path string for data_root in {file}")
+    return cfg
+
+
+def _find_project_marker_upwards(start_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path] | None:
+    """Walk start_dir and ancestors looking for .agents/.agent/.gemini agy-gm-project.json."""
+    cur = start_dir
+    if cur.is_file():
+        cur = cur.parent
+    while True:
+        for dotdir in AGENT_DOTDIRS:
+            cfg = cur / dotdir / PROJECT_CONFIG_NAME
+            if cfg.is_file():
+                return cur, cfg
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def set_hook_workspace(event: object) -> None:
+    """Decode AGY's JSON workspace paths before looking them up or exporting them."""
+    if not isinstance(event, dict):
+        return
+    candidates = []
+    for key in ("workspacePaths", "workspace_paths"):
+        value = event.get(key)
+        if isinstance(value, list):
+            candidates.extend(value)
+    candidates.extend(event.get(key) for key in ("workspacePath", "workspace", "cwd"))
+    native = [filesystem_name(value) for value in candidates if isinstance(value, str) and value.strip()]
+    for value in native:
+        directory = pathlib.Path(value).expanduser().absolute()
+        if _find_project_marker_upwards(directory):
+            os.environ["AGY_GM_WORKSPACE"] = value
+            return
+    if native:
+        os.environ["AGY_GM_WORKSPACE"] = native[0]
+
+
+def _project_from_dotdir_chain(raw_path: str) -> tuple[pathlib.Path, pathlib.Path] | None:
+    """Locate project root from an unresolved path traversing <project>/.agents/..."""
+    if not raw_path:
+        return None
+    cur = pathlib.Path(os.path.abspath(raw_path))
+    if not cur.is_dir():
+        cur = cur.parent
+    while True:
+        if cur.name in AGENT_DOTDIRS:
+            cfg = cur / PROJECT_CONFIG_NAME
+            if cfg.is_file():
+                return cur.parent, cfg
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _build_project_context(project_root: pathlib.Path, cfg_path: pathlib.Path) -> dict:
+    cfg = read_project_config(cfg_path)
+    raw_data = str(cfg.get("data_root", "") or "data").strip() or "data"
+    data_path = pathlib.Path(filesystem_name(raw_data)).expanduser()
+    if not data_path.is_absolute():
+        data_path = project_root / data_path
+    return {
+        "project_root": pathlib.Path(os.path.abspath(str(project_root))),
+        "config_path": cfg_path,
+        "data_root": data_path.resolve(),
+        "mode": str(cfg.get("mode", "") or "plugin"),
+    }
+
+
+def project_context() -> dict | None:
+    """Return active project-install context dict, or None when running globally."""
+    ws_raw = os.environ.get("AGY_GM_WORKSPACE", "").strip()
+    if ws_raw:
+        ws_path = pathlib.Path(os.path.abspath(os.path.expanduser(ws_raw)))
+        hit = _find_project_marker_upwards(ws_path)
+        if hit is None:
+            return None
+        return _build_project_context(*hit)
+
+    argv0 = sys.argv[0] if sys.argv else ""
+    if argv0 and argv0 not in ("-", "-c", "-m"):
+        hit = _project_from_dotdir_chain(argv0)
+        if hit is not None:
+            return _build_project_context(*hit)
+
+    hit = _project_from_dotdir_chain(__file__)
+    if hit is not None:
+        return _build_project_context(*hit)
+
+    cwd = os.getcwd()
+    pwd = os.environ.get("PWD", "").strip()
+    if pwd and os.path.isdir(pwd):
+        try:
+            if os.path.samefile(pwd, cwd):
+                hit = _find_project_marker_upwards(pathlib.Path(os.path.abspath(pwd)))
+                if hit is not None:
+                    return _build_project_context(*hit)
+        except OSError:
+            pass
+
+    hit = _find_project_marker_upwards(pathlib.Path(cwd))
+    if hit is not None:
+        return _build_project_context(*hit)
+    return None
+
+
+def is_project_mode() -> bool:
+    """Return True when campaign storage is scoped to an active project install."""
+    return project_context() is not None
 
 
 def _root() -> pathlib.Path:
     """Return the configured data root, expanded and absolute."""
-    raw = os.environ.get("GM_CAMPAIGN_ROOT", "")
-    if raw.strip():
-        return pathlib.Path(raw.strip()).expanduser().resolve()
-    return _default_root()
+    explicit = os.environ.get("AGY_GM_DATA_OVERRIDE", "").strip()
+    if explicit:
+        return pathlib.Path(explicit).expanduser().resolve()
+    ctx = project_context()
+    if ctx is not None:
+        return ctx["data_root"]
+    raw = _custom_root_raw()
+    return pathlib.Path(raw).expanduser().resolve() if raw else _default_root()
+
+
+def child_env() -> dict[str, str]:
+    """Pass the selected workspace through a change of cwd or a source symlink."""
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
+               PYTHONDONTWRITEBYTECODE="1")
+    ctx = project_context()
+    if ctx is not None:
+        env["AGY_GM_WORKSPACE"] = str(ctx["project_root"])
+    return env
+
+
+def skill_root() -> pathlib.Path:
+    """Return the package/plugin code root (holds scripts/, display/, systems/)."""
+    installed = pathlib.Path(__file__).resolve().parent.parent
+    if is_project_mode():
+        return installed
+    for var in ("AGY_GM_PLUGIN_ROOT", "PLUGIN_ROOT"):
+        env = os.environ.get(var, "").strip()
+        if env:
+            p = pathlib.Path(env).expanduser().resolve()
+            if (p / "scripts").is_dir():
+                return p
+    return pathlib.Path(__file__).resolve().parent.parent
+
+
+def data_dir() -> pathlib.Path:
+    """Bundled dataset directory."""
+    return skill_root() / "data"
+
+
+def scripts_dir() -> pathlib.Path:
+    """Directory holding the helper scripts (this file's directory)."""
+    return pathlib.Path(__file__).resolve().parent
+
+
+def display_dir() -> pathlib.Path:
+    """Display-companion CODE directory (Flask app, send.py, push_stats.py, ...)."""
+    return skill_root() / "display"
+
+
+def runtime_dir(*, use_data_override: bool = True) -> pathlib.Path:
+    """Return the writable runtime-state directory, creating it if needed.
+
+    Kept separate from the read-only/upgradeable code root so tokens, device
+    approvals, and TLS certs survive plugin updates.
+    """
+    d = None
+    overrides = () if is_project_mode() else (
+        "AGY_GM_RUNTIME_DIR", "GM_RUNTIME_DIR", "PLUGIN_DATA", "CLAUDE_PLUGIN_DATA"
+    )
+    for var in overrides:
+        val = os.environ.get(var, "").strip()
+        if val:
+            d = pathlib.Path(val).expanduser()
+            break
+    if d is None:
+        root = _root()
+        if not use_data_override and os.environ.get("AGY_GM_DATA_OVERRIDE"):
+            # The host Stop hook cannot inherit a single command's --data-root.
+            # Keep the conversation index in its normal configured location.
+            ctx = project_context()
+            raw = _custom_root_raw()
+            root = ctx["data_root"] if ctx else (pathlib.Path(raw).expanduser().resolve() if raw else _default_root())
+        d = root / ".runtime"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
 
 
 def campaigns_dir() -> pathlib.Path:
@@ -69,49 +317,77 @@ def campaigns_dir() -> pathlib.Path:
 
 
 def characters_dir() -> pathlib.Path:
-    """Return the global characters directory under the configured root."""
-    return _root() / "characters"
+    """Return the global characters directory under the configured root.
+
+    Falls back to ~/open-tabletop-gm/characters only when no custom root is
+    configured, the new default does not exist yet, and the legacy dir exists.
+    """
+    primary = _root() / "characters"
+    if _custom_root_raw() or is_project_mode() or primary.exists():
+        return primary
+    legacy = _legacy_default_root() / "characters"
+    if legacy.exists():
+        return legacy
+    return primary
 
 
-def campaign_dir(name: str) -> pathlib.Path:
-    """Return the directory for a specific campaign under the configured root."""
-    return campaigns_dir() / name
+def _campaign_roots() -> list[pathlib.Path]:
+    primary = campaigns_dir()
+    if is_project_mode() or os.environ.get("AGY_GM_DATA_OVERRIDE"):
+        return [primary]
+    return list(dict.fromkeys((primary, _default_root() / "campaigns",
+                               _legacy_default_root() / "campaigns")))
+
+
+def list_campaigns() -> list[pathlib.Path]:
+    """List each valid save, including both locations of a duplicate global name."""
+    return sorted((p for root in _campaign_roots() if root.is_dir()
+                   for p in root.iterdir() if (p / "state.md").is_file()),
+                  key=lambda p: p.name.casefold())
+
+
+def validate_name(name: str) -> str:
+    if (not name or name in (".", "..") or "/" in name or "\\" in name
+            or pathlib.PureWindowsPath(name).drive or any(ord(c) < 32 for c in name)):
+        raise ValueError(f"Expected a single campaign name: {name!r}")
+    return name
+
+
+def filesystem_name(text: str) -> str:
+    """Represent a UTF-8 game filename in the OS encoding used by pathlib."""
+    if os.name == "nt":
+        return text  # Windows accepts native Unicode paths.
+    try:
+        os.fsencode(text)
+    except UnicodeEncodeError:
+        return os.fsdecode(text.encode("utf-8", errors="surrogateescape"))
+    return text
+
+
+def path_text(path: str | pathlib.Path) -> str:
+    """Convert native filenames to stable UTF-8 strings for JSON and workspace keys."""
+    return os.fspath(path).encode("utf-8", "surrogateescape").decode("utf-8", "surrogateescape")
+
+
+def _display_path(path: str | pathlib.Path) -> str:
+    """Render surrogate-escaped POSIX filename bytes on the plugin's UTF-8 console."""
+    return os.fspath(path).encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 
 def find_campaign(name: str) -> pathlib.Path:
-    """Locate a campaign directory, with legacy fallback and optional migration.
+    """Select the same valid save for reads and writes. Never provision a folder."""
+    validate_name(name)
+    component = filesystem_name(name)
+    candidates = [root / component for root in _campaign_roots()]
+    saves = [p for p in candidates if (p / "state.md").is_file()]
+    if len(saves) > 1:
+        print(f"[paths] Multiple saves named {_display_path(name)!r}. Using {_display_path(saves[0])}. "
+              f"Other locations: {', '.join(map(_display_path, saves[1:]))}. "
+              "Use gm.py --data-root DIR to select another root.", file=sys.stderr)
+    return saves[0] if saves else candidates[0]
 
-    Resolution order:
-    1. $GM_CAMPAIGN_ROOT/campaigns/<name>/  — configured root (or default)
-    2. ~/open-tabletop-gm/campaigns/<name>/ — legacy default (only checked when
-       GM_CAMPAIGN_ROOT is set to a *different* path)
 
-    When a campaign is found at the legacy path and the configured root is custom,
-    the campaign is copied to the configured root so subsequent sessions use the
-    new location. The original is left in place (no files are deleted).
-
-    Returns the path to the campaign directory (may not exist if not found anywhere).
-    """
-    configured = campaign_dir(name)
-    if configured.exists():
-        return configured
-
-    custom_root = os.environ.get("GM_CAMPAIGN_ROOT", "").strip()
-    if not custom_root:
-        return configured
-
-    legacy = _default_root() / "campaigns" / name
-    if not legacy.exists():
-        return configured
-
-    configured.parent.mkdir(parents=True, exist_ok=True)
-    print(
-        f"[paths] Campaign '{name}' found at legacy path {legacy}\n"
-        f"[paths] Copying to {configured} (original kept in place)",
-        file=sys.stderr,
-    )
-    shutil.copytree(str(legacy), str(configured))
-    return configured
+campaign_dir = find_campaign
 
 
 # ── System version selection (system-agnostic) ────────────────────────────
@@ -205,25 +481,20 @@ def resolve_system(campaign: str = "", override: str = "", default: str = "dnd5e
 
 
 def system_data_path(system: str, version: str = "", filename: str = "") -> pathlib.Path:
-    """Return a path under `systems/<system>/data/`.
-
-    Generic helper for system modules that store versioned data files. Core
-    does not interpret `version` or `filename` — callers compose the file
-    name however the system module prefers (e.g. `dnd5e_srd_2024.json`).
-
-    With `filename` empty, returns the data directory for the system.
-    With `version` empty and `filename` empty, same as above.
-    """
-    skill_base = pathlib.Path(__file__).resolve().parent.parent
-    base = skill_base / "systems" / system / "data"
-    if filename:
-        return base / filename
-    return base
+    """Writable rule cache under the active data root, separated by edition."""
+    if not system or any(p in (".", "..") or "/" in p or "\\" in p or ":" in p
+                         for p in (system, version, filename)):
+        raise ValueError("System, edition and filename must be individual path components")
+    return _root() / "rules" / system / version / filename
 
 
 # ── CLI passthrough ───────────────────────────────────────────────────────
 # Useful from shell for procedural commands (e.g. /gm load migration check).
 if __name__ == "__main__":
+    if sys.argv[1:] == ["list"]:
+        for saved in list_campaigns():
+            print(f"{_display_path(saved.name)}\t{_display_path(saved)}")
+        sys.exit(0)
     if len(sys.argv) >= 3 and sys.argv[1] == "campaign-system-version":
         default = sys.argv[3] if len(sys.argv) >= 4 else ""
         print(campaign_system_version(sys.argv[2], default=default))
@@ -232,12 +503,41 @@ if __name__ == "__main__":
         system = sys.argv[2]
         version = sys.argv[3] if len(sys.argv) >= 4 else ""
         filename = sys.argv[4] if len(sys.argv) >= 5 else ""
-        print(system_data_path(system, version, filename))
+        print(_display_path(system_data_path(system, version, filename)))
+        sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "runtime-dir":
+        print(_display_path(runtime_dir()))
+        sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "skill-root":
+        print(_display_path(skill_root()))
+        sys.exit(0)
+    if len(sys.argv) >= 3 and sys.argv[1] == "campaign-dir":
+        print(_display_path(find_campaign(sys.argv[2])))
+        sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "campaigns-dir":
+        print(_display_path(campaigns_dir()))
+        sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "characters-dir":
+        print(_display_path(characters_dir()))
+        sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "data-root":
+        print(_display_path(_root()))
+        sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "mode":
+        print("project" if is_project_mode() else "global")
         sys.exit(0)
     print(
         "usage:\n"
         "  python3 paths.py campaign-system-version <campaign-name> [default]\n"
-        "  python3 paths.py system-data-path <system> [version] [filename]",
+        "  python3 paths.py system-data-path <system> [version] [filename]\n"
+        "  python3 paths.py runtime-dir\n"
+        "  python3 paths.py skill-root\n"
+        "  python3 paths.py campaign-dir <campaign-name>\n"
+        "  python3 paths.py campaigns-dir\n"
+        "  python3 paths.py list\n"
+        "  python3 paths.py characters-dir\n"
+        "  python3 paths.py data-root\n"
+        "  python3 paths.py mode",
         file=sys.stderr,
     )
     sys.exit(2)

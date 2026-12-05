@@ -1,6 +1,6 @@
-# Porting open-tabletop-gm to a New Game System
+# Porting agy-tabletop-gm to a New Game System
 
-This guide explains what you need to build to run open-tabletop-gm with any tabletop RPG. The D&D 5e module (`systems/dnd5e/`) is the reference implementation — use it as a concrete example of what a finished system module looks like.
+This guide explains what you need to build to run agy-tabletop-gm with any tabletop RPG. The D&D 5e module (`systems/dnd5e/`) is the reference implementation — use it as a concrete example of what a finished system module looks like.
 
 ---
 
@@ -8,11 +8,11 @@ This guide explains what you need to build to run open-tabletop-gm with any tabl
 
 The skill is split into two layers:
 
-**`SKILL.md` — the GM core.** This file never changes regardless of what game you're playing. It defines how to be a good GM: pacing, improvisation, NPC craft, rewarding bold play. It knows nothing about D&D, Warhammer, or Vampire.
+**`skills/gm/` — the GM core (`SKILL.md` + `references/gm-core.md`).** This layer never changes regardless of what game you're playing. It defines how to be a good GM: pacing, improvisation, NPC craft, rewarding bold play. It knows nothing about D&D, Warhammer, or Vampire.
 
-**`systems/<your-system>/system.md` — the rules layer.** This file is loaded alongside `SKILL.md` when you start a session. It tells the GM model everything it needs to know about *your specific game*: how dice work, what stats characters have, how damage is tracked, what happens when a character dies. The better this file is written, the better the GM will play your game.
+**`systems/<your-system>/system.md` — the rules layer.** This file is loaded alongside `skills/gm/references/gm-core.md` when you start a session. It tells the GM model everything it needs to know about *your specific game*: how dice work, what stats characters have, how damage is tracked, what happens when a character dies. The better this file is written, the better the GM will play your game.
 
-When you run `/gm load <campaign>`, the skill reads both files. Think of `SKILL.md` as the experienced GM who's played everything, and `system.md` as the rulebook they just read for your specific game.
+When you run `/gm load <campaign>`, the skill reads both layers. Think of `skills/gm/` as the experienced GM who's played everything, and `system.md` as the rulebook they just read for your specific game.
 
 ---
 
@@ -28,7 +28,7 @@ These parts of the skill work identically for any tabletop RPG:
 - **Time and calendar** — `calendar.py` is fully configurable to any calendar system. You define the month names, day names, and month length.
 - **The display companion** — the cinematic display, stat sidebar, and effect pills work for any game. Health bars, resource pips, conditions, turn order — all generic.
 - **Scene detection** — the display companion reads the narration and crossfades the background to match. The built-in scenes are fantasy (an inn, a crypt, a temple); a system whose setting is somewhere else declares its own set in `ui.json` (see Step 3), and its campaigns then use that set instead of the built-in one.
-- **The 12 GM principles** — these apply to every TTRPG. Improvisation, consequence, NPC craft, pacing — universal.
+- **The 13 GM standards** — these apply to every TTRPG. Improvisation, consequence, NPC craft, pacing, and Active GM Mode — universal.
 - **Narrative arc system** — both campaign modes work with any game system. *Improvised campaigns* get an auto-generated three-act dynamic arc at `/gm new` (six beats defined by consequence, not event; tracked and revised across sessions). *Structured campaigns* use `/gm import` to ingest a pre-written source document (PDF, markdown, DOCX, or plain text) and extract acts, chapters, key beats, and steering notes automatically. The arc operates above the system layer — it cares about story shape, not game mechanics.
 - **Campaign import** — `scripts/import_campaign.py` is fully system-agnostic. It extracts text from any source document and hands it to the GM model for structural analysis. The resulting campaign files use the same format regardless of what game system the source describes.
 - **Live State Flags** — the compaction-resilience block in `state.md`; keeps faction stances, NPC dispositions, and cover status anchored in compact key-value form; re-read at any recap to avoid stale impressions from context compression. Universal — works for any campaign.
@@ -181,7 +181,7 @@ If your system has a specific set of named conditions, or a sidebar that should 
 Scoring is the built-in scorer: keyword hits over the last 20 chunks, and a challenger must beat the scene on screen by 2 with the incumbent holding a bonus of 1. A scene missing any of the five fields is dropped, and a manifest with no usable scene falls back to the built-in set. `systems/cwn/ui.json` is the worked example.
 
 ### Step 4 — Create a campaign
-Run `/gm new <campaign-name>` and specify your system when prompted. The skill will load your `system.md` alongside `SKILL.md` for every session.
+Run `/gm new <campaign-name>` and specify your system when prompted. The skill will load your `system.md` alongside `skills/gm/references/gm-core.md` for every session.
 
 ### Step 5 — Iterate
 The first session will reveal gaps. A dice pool system where the GM isn't counting successes correctly, a resource the GM isn't tracking — these are quick fixes in `system.md`. Over time your system module becomes a complete rules reference the GM can rely on.
@@ -198,19 +198,12 @@ The first session will reveal gaps. A dice pool system where the GM isn't counti
 
 **Percentile systems (WFRP 4e, Call of Cthulhu)** — medium compatibility. `dice.py` handles `d100` rolls directly. Resolution (roll-under target number) is described in `system.md`. Everything else works.
 
-**Narrative / diceless systems (Amber, Fiasco)** — lower but functional. The mechanical tracking layer is less relevant; the GM core (`SKILL.md`) carries essentially all the value. Use the campaign file structure, NPC system, and display companion — skip the scripts.
+**Narrative / diceless systems (Amber, Fiasco)** — lower but functional. The mechanical tracking layer is less relevant; the GM core (`skills/gm/`) carries essentially all the value. Use the campaign file structure, NPC system, and display companion — skip the scripts.
 
 ---
 
-## What to expect from smaller/local models
+## What to expect from model tiers
 
-The GM core (`SKILL.md`) is demanding — it expects creative narration, reactive NPCs, consistent world logic. Larger models handle this well. Smaller local models (7B–14B parameter range) may show:
+The GM core (`skills/gm/`) expects creative narration, reactive NPCs, and consistent world logic. In Antigravity (`docs/AGY-GUIDE.md`), Python scripts handle all deterministic math and **Hydrogen** handles lightweight text extraction. The player selects the GM model (usually **Neon**) and the import model. During play **Carbon** advises on unexpected changes that redirect the campaign.
 
-- Shorter, less atmospheric narration
-- Simpler NPC voices
-- Less consistent long-term memory across a session
-- Occasional rule misapplication
-
-The Python toolchain compensates for a lot: dice rolls are exact, HP math is exact, turn order is exact, timed effects track correctly regardless of model capability. The model's job is narration and judgment — the scripts handle the math.
-
-For local models, consider writing a more directive `system.md` with explicit step-by-step combat resolution, rather than relying on the model to infer procedure from prose.
+The Python toolchain offloads dice rolls, HP math, turn order, and timed effects so narration quality never competes with arithmetic. For lighter models, consider writing a more directive `system.md` with explicit step-by-step combat resolution rather than relying on inference from prose.

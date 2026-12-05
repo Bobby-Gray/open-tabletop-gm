@@ -1,0 +1,18 @@
+{
+  "gm-continuity": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 -B ./scripts/gm.py scripts/autosave_checkpoint.py --session-start",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -B ./scripts/gm.py scripts/autosave_checkpoint.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

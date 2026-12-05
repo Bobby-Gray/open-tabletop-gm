@@ -2,62 +2,62 @@
 
 Read this file before: `/gm combat start`, processing any combat turn, or applying conditions/death saves.
 
-**Skill base:** `<skill-base>`
+**Plugin root:** `<plugin-root>`
 
 ---
 
 ## Dice — `scripts/dice.py`
 
 ```bash
-SKILL=<skill-base>
 
-python3 $SKILL/scripts/dice.py d20+5
-python3 $SKILL/scripts/dice.py 2d6+3
-python3 $SKILL/scripts/dice.py 4d6kh3        # keep highest 3 of 4d6
-python3 $SKILL/scripts/dice.py d20 adv       # advantage
-python3 $SKILL/scripts/dice.py d20+3 dis     # disadvantage + modifier
-python3 $SKILL/scripts/dice.py d20 --silent  # integer only
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20+5
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py 2d6+3
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py 4d6kh3        # keep highest 3 of 4d6
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20 adv       # advantage
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20+3 dis     # disadvantage + modifier
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20 --silent  # integer only
 ```
 
-Say what the d20 is for with `--vs check|save|attack`, and optionally `--dc N`
+Say what the d20 is for with `--vs check|save|attack|death`, and optionally `--dc N`
 (the AC, for an attack). A natural 20 or 1 is labelled only where the campaign's
 system gives it a meaning: in D&D 5e that is attack rolls only (a critical hit,
 an automatic miss); in PF2e any check, as a one-step shift in the degree of
 success, which `--dc` resolves to all four degrees; in Cities Without Number
 saves only (a natural 20 always succeeds, a natural 1 always fails — attacks
 have no natural rule). Without `--vs` nothing is labelled — a natural 20 on an
-ability check is not a critical hit. The system comes from `-c <campaign>` (its
+ability check is not a critical hit. The system comes from `-c "NAME"` (its
 `**System Module:**`) or `--system <name>`. A multi-die roll resolves against
 `--dc` too, which is how a 2d6 skill check is rolled.
 
 ```bash
-python3 $SKILL/scripts/dice.py d20+6 --vs attack --dc 15 -c $CAMP
-python3 $SKILL/scripts/dice.py d20+4 --vs save --dc 18 --system pf2e
-python3 $SKILL/scripts/dice.py 2d6+1 --dc 8                      # cwn skill check
-python3 $SKILL/scripts/dice.py d20 --vs save --dc 14 --system cwn
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20+6 --vs attack --dc 15 --effects "Aldric" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20+4 --vs save --dc 18 --system pf2e
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py 2d6+1 --dc 8                      # cwn skill check
+python3 -B "<plugin-root>/scripts/gm.py" scripts/dice.py d20 --vs save --dc 14 --system cwn
 ```
+`--effects <actor>` applies active tracker modifiers matching the `--vs` roll type (`attack`, `check`, `save`, `death`) and active exhaustion penalties.
 
 ---
 
 ## Combat — `scripts/combat.py`
 
 ```bash
-SKILL=<skill-base>
-CAMP=<campaign-name>
 
 # Order the combatants and print the tracker
-python3 $SKILL/scripts/combat.py init '<JSON>' -c $CAMP
+python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py init '[{"name":"Mira","dex_mod":2,"hp":12,"ac":15,"type":"pc"}]' -c "NAME"
 
 # Reprint tracker from saved state
-python3 $SKILL/scripts/combat.py tracker '<JSON>' <round_num>
+python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py tracker '[{"name":"Mira","initiative":15,"hp":12,"ac":15,"type":"pc"}]' 2
 
-# Resolve a single attack (--crit: a hit is a critical hit)
-python3 $SKILL/scripts/combat.py attack --atk 10 --ac 20 --dmg 2d6+5 -c $CAMP
+# Resolve a single attack (--crit: a hit is a critical hit; --effects: apply active tracker modifiers;
+# --mastery: D&D 5e 2024 weapon mastery property)
+python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py attack --atk 10 --ac 20 --dmg 2d6+5 --effects "Aldric" -c "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" scripts/combat.py mastery topple --hit --ability-mod 4 --prof 3 --target-con-save 2 -c "NAME"
 ```
 
 `init` outputs a `STATE_JSON:` line — store in `state.md → ## Active Combat` between turns.
 
-**The rules follow the campaign's system.** `-c <campaign>` reads `**System Module:**`
+**The rules follow the campaign's system.** `-c "NAME"` reads `**System Module:**`
 from its `state.md`; `--system <name>` overrides it; with neither, the rules are
 D&D 5e. Each system's initiative stat goes in the combatant JSON under its own key:
 
@@ -93,35 +93,35 @@ D&D 5e. Each system's initiative stat goes in the combatant JSON under its own k
 ## Tracker — `scripts/tracker.py`
 
 ```bash
-SKILL=<skill-base>
-CAMP=<campaign-name>
 
 # Timed effects (duration: 10r rounds, 60m minutes, 8h hours, indef)
-python3 $SKILL/scripts/tracker.py -c $CAMP effect start "NAME" "Effect" 10r conc
-python3 $SKILL/scripts/tracker.py -c $CAMP effect start "NAME" "Effect" indef
-python3 $SKILL/scripts/tracker.py -c $CAMP effect end   "NAME" "Effect"
-python3 $SKILL/scripts/tracker.py -c $CAMP effect tick  "NAME"   # call on actor's turn
-python3 $SKILL/scripts/tracker.py -c $CAMP effect advance 30m     # in-game time passed outside the calendar
+# Optional --mod / --on attach structured roll modifiers read by dice.py/combat.py --effects
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect start "NAME" "Bless" 10r conc --mod "+1d4" --on attack,save
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect start "NAME" "Effect" indef
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect end   "NAME" "Effect"
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect tick  "NAME"   # call on actor's turn
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" effect advance 30m     # in-game time passed outside the calendar
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" rest long             # advance rest durations without calendar
 
 # Conditions
-python3 $SKILL/scripts/tracker.py -c $CAMP condition add    "NAME" Frightened
-python3 $SKILL/scripts/tracker.py -c $CAMP condition remove "NAME" Frightened
-python3 $SKILL/scripts/tracker.py -c $CAMP condition clear  "NAME"
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" condition add    "NAME" Frightened
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" condition remove "NAME" Frightened
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" condition clear  "NAME"
 
 # Concentration
-python3 $SKILL/scripts/tracker.py -c $CAMP concentrate "NAME" "Spell"
-python3 $SKILL/scripts/tracker.py -c $CAMP concentrate "NAME" break
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" concentrate "NAME" "Spell"
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" concentrate "NAME" break
 
 # Death saves
-python3 $SKILL/scripts/tracker.py -c $CAMP saves "NAME" success
-python3 $SKILL/scripts/tracker.py -c $CAMP saves "NAME" failure
-python3 $SKILL/scripts/tracker.py -c $CAMP saves "NAME" stable
-python3 $SKILL/scripts/tracker.py -c $CAMP saves "NAME" reset
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" saves "NAME" success
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" saves "NAME" failure
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" saves "NAME" stable
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" saves "NAME" reset
 
 # Status / clear
-python3 $SKILL/scripts/tracker.py -c $CAMP status
-python3 $SKILL/scripts/tracker.py -c $CAMP clear        # end of encounter: conditions + round effects
-python3 $SKILL/scripts/tracker.py -c $CAMP clear --all  # everything, death saves included
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" status
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" clear        # end of encounter: conditions + round effects
+python3 -B "<plugin-root>/scripts/gm.py" scripts/tracker.py -c "NAME" clear --all  # everything, death saves included
 ```
 
 **When to run:** condition applied/removed; concentration begins/breaks; PC drops to 0 HP; each death save; end of encounter → `clear`.
@@ -139,22 +139,21 @@ sleeping.
 ## Display updates during combat (from startup.md)
 
 ```bash
-SKILL=<skill-base>
 
 # Combat start — push turn order
-python3 $SKILL/display/push_stats.py \
-  --turn-order '[{"name":"NAME","initiative":N,"type":"pc"}]' \
-  --turn-current "NAME" --turn-round 1
+python3 -B "<plugin-root>/scripts/gm.py" display/push_stats.py \
+  --turn-order '{"order":["Mira"],"current":"Mira","round":1}' \
+  --turn-current "Mira" --turn-round 1
 
 # Advance turn
-python3 $SKILL/display/push_stats.py --turn-current "NEXT_NAME"
+python3 -B "<plugin-root>/scripts/gm.py" display/push_stats.py --turn-current "NEXT_NAME"
 
 # New round
-python3 $SKILL/display/push_stats.py --turn-current "NAME" --turn-round N
+python3 -B "<plugin-root>/scripts/gm.py" display/push_stats.py --turn-current "NAME" --turn-round 2
 
 # HP change
-python3 $SKILL/display/push_stats.py --player NAME --hp <current> <max>
+python3 -B "<plugin-root>/scripts/gm.py" display/push_stats.py --player NAME --hp 9 12
 
 # Combat ended
-python3 $SKILL/display/push_stats.py --turn-clear
+python3 -B "<plugin-root>/scripts/gm.py" display/push_stats.py --turn-clear
 ```

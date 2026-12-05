@@ -35,9 +35,19 @@ def _load_tts():
 class CacheEnv(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
-        self._saved = {k: os.environ.get(k) for k in ("GM_TTS_CACHE_DIR", "GM_TTS_CACHE_MB")}
+        self._saved = {
+            k: os.environ.get(k)
+            for k in (
+                "GM_TTS_CACHE_DIR",
+                "GM_TTS_CACHE_MB",
+                "AGY_GM_TTS_CACHE_DIR",
+                "AGY_GM_TTS_CACHE_MB",
+            )
+        }
         os.environ["GM_TTS_CACHE_DIR"] = self._d.name
         os.environ.pop("GM_TTS_CACHE_MB", None)
+        os.environ.pop("AGY_GM_TTS_CACHE_DIR", None)
+        os.environ.pop("AGY_GM_TTS_CACHE_MB", None)
         self.tts = _load_tts()
         self.calls = []
 
@@ -105,6 +115,8 @@ class RouteTests(CacheEnv):
 
     def setUp(self):
         super().setUp()
+        self._rt_saved = os.environ.get("AGY_GM_RUNTIME_DIR")
+        os.environ["AGY_GM_RUNTIME_DIR"] = self._d.name
         spec = importlib.util.spec_from_file_location("gmapp_tts", DISPLAY / "gm-display-app.py")
         self.app = importlib.util.module_from_spec(spec)
         try:
@@ -115,6 +127,13 @@ class RouteTests(CacheEnv):
         self.app._token_ok = lambda: True
         self.tts.key_source = lambda: "env:TEST"
         self.client = self.app.app.test_client()
+
+    def tearDown(self):
+        if self._rt_saved is None:
+            os.environ.pop("AGY_GM_RUNTIME_DIR", None)
+        else:
+            os.environ["AGY_GM_RUNTIME_DIR"] = self._rt_saved
+        super().tearDown()
 
     def test_second_request_is_a_hit(self):
         body = {"text": "The torch gutters.", "voice": "Kore"}

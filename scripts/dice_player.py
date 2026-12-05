@@ -34,19 +34,15 @@ import urllib.error
 import urllib.request
 
 DISPLAY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "display")
-TOKEN_FILE  = os.path.join(DISPLAY_DIR, ".token")
-SCHEME_FILE = os.path.join(DISPLAY_DIR, ".scheme")
-TIMEOUT     = 8.0
+sys.dont_write_bytecode = True
+sys.path.insert(0, DISPLAY_DIR)
+from runtime_paths import client_connection, rt
 
-# Match the scheme the display server is using (HTTP default, HTTPS if --tls).
-try:
-    with open(SCHEME_FILE, encoding="utf-8") as f:
-        _SCHEME = f.read().strip() or "http"
-except FileNotFoundError:
-    _SCHEME = "http"
-_BASE       = f"{_SCHEME}://localhost:5001"
-_DICE_REQ   = f"{_BASE}/dice-request"
-_TEXT_LOG   = os.path.join(DISPLAY_DIR, "text_log.json")
+TOKEN_FILE = rt(".token")
+TIMEOUT = 8.0
+_BASE, INSTANCE_ID = client_connection()
+_SCHEME = _BASE.split(":", 1)[0]
+_DICE_REQ = f"{_BASE}/dice-request"
 
 _SSL_CTX: "ssl.SSLContext | None" = None
 if _SCHEME == "https":
@@ -80,7 +76,7 @@ def _parse_spec(raw: str) -> "tuple[str, int]":
 
 
 def _post(url: str, body: dict, token: str) -> dict:
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-GM-Instance": INSTANCE_ID}
     if token:
         headers["X-DND-Token"] = token
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
@@ -89,14 +85,14 @@ def _post(url: str, body: dict, token: str) -> dict:
 
 
 def _get(url: str, token: str) -> dict:
-    headers = {"X-DND-Token": token} if token else {}
+    headers = {"X-DND-Token": token, "X-GM-Instance": INSTANCE_ID}
     req = urllib.request.Request(url, headers=headers, method="GET")
     with urllib.request.urlopen(req, timeout=TIMEOUT, context=_SSL_CTX) as resp:
         return json.loads(resp.read().decode("utf-8") or "{}")
 
 
 def _delete(url: str, token: str) -> None:
-    headers = {"X-DND-Token": token} if token else {}
+    headers = {"X-DND-Token": token, "X-GM-Instance": INSTANCE_ID}
     req = urllib.request.Request(url, headers=headers, method="DELETE")
     try:
         urllib.request.urlopen(req, timeout=TIMEOUT, context=_SSL_CTX)
@@ -104,27 +100,17 @@ def _delete(url: str, token: str) -> None:
         pass
 
 
-def _find_resolved_roll(character: str, spec: str, since_ts: float) -> "dict | None":
-    """Scan text_log.json for the matching dice entry written since `since_ts`.
-
-    The /dice-request flow doesn't push the resolved roll back through the
-    request endpoint — the phone POSTs to /player-input/dice, which broadcasts
-    and appends to text_log. The wrapper reads it back from the on-disk log.
-    Match heuristic: most recent `dice:true` entry whose text starts with
-    `<character> rolls <spec>`.
-    """
+def _find_resolved_roll(request_id: str) -> "dict | None":
+    from pathlib import Path
+    from paths import find_campaign
     try:
-        with open(_TEXT_LOG, encoding="utf-8") as f:
-            log = json.load(f)
-    except FileNotFoundError:
+        camp_file = Path(rt(".campaign"))
+        camp = camp_file.read_text(encoding="utf-8").strip() if camp_file.exists() else ""
+        log_file = find_campaign(camp) / "text_log.json" if camp else Path(rt("text_log.json"))
+        entries = json.loads(log_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
-    # We can't compare timestamps because text_log entries don't carry them —
-    # scan from newest backward and pick the first match.
-    needle = f"{character} rolls {spec}"
-    for entry in reversed(log):
-        if entry.get("dice") and entry.get("text", "").startswith(needle):
-            return entry
-    return None
+    return next((e for e in reversed(entries) if isinstance(e, dict) and e.get("request_id") == request_id), None)
 
 
 def main() -> None:
@@ -197,6 +183,12 @@ def main() -> None:
     while time.time() - started < max(1, args.timeout):
         try:
             status = _get(f"{_DICE_REQ}/{request_id}", token)
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404, 409):
+                print(f"dice_player.py: request is no longer available (HTTP {e.code})", file=sys.stderr)
+                sys.exit(2)
+            time.sleep(1.0)
+            continue
         except Exception as e:
             print(f"dice_player.py: poll error ({e}) — retrying", file=sys.stderr)
             time.sleep(1.0)
@@ -212,11 +204,10 @@ def main() -> None:
         sys.exit(2)
 
     # Pull the resolved roll back from text_log for the dice.py-style stdout line.
-    rolled = _find_resolved_roll(args.player, spec, started)
+    rolled = status.get("results", {}).get(args.player.casefold()) or _find_resolved_roll(request_id)
     if rolled is None:
-        # Roll happened but we couldn't find it; still report success.
-        print(f"dice_player.py: roll completed but text_log lookup failed", file=sys.stderr)
-        sys.exit(0)
+        print("dice_player.py: no roll was recorded for this request", file=sys.stderr)
+        sys.exit(2)
 
     # dice.py-style stdout: just the resolved text line, so any caller piping
     # this into another tool sees the same shape it would from dice.py.

@@ -20,10 +20,18 @@ if [[ -z "$CAMP" ]]; then
   exit 2
 fi
 
-# Resolve the campaign root the same way scripts/paths.py does.
-# GM_CAMPAIGN_ROOT env var > default ~/open-tabletop-gm/campaigns
-ROOT="${GM_CAMPAIGN_ROOT:-$HOME/open-tabletop-gm/campaigns}"
-TAIL="$ROOT/$CAMP/session_tail.json"
+# Resolve the campaign dir via scripts/paths.py (honors AGY_GM_CAMPAIGN_ROOT >
+# GM_CAMPAIGN_ROOT > ~/agy-tabletop-gm with ~/open-tabletop-gm fallback).
+DISPLAY_DIR="$(cd "$(dirname "$0")" && pwd)"
+CAMP_DIR="$(python3 "$DISPLAY_DIR/../scripts/paths.py" campaign-dir "$CAMP" 2>/dev/null)"
+if [[ -z "$CAMP_DIR" ]]; then
+  ROOT="${AGY_GM_CAMPAIGN_ROOT:-${GM_CAMPAIGN_ROOT:-$HOME/agy-tabletop-gm}}"
+  if [[ ! -d "$ROOT/campaigns/$CAMP" && -d "$HOME/open-tabletop-gm/campaigns/$CAMP" ]]; then
+    ROOT="$HOME/open-tabletop-gm"
+  fi
+  CAMP_DIR="$ROOT/campaigns/$CAMP"
+fi
+TAIL="$CAMP_DIR/session_tail.json"
 
 if [[ ! -f "$TAIL" ]]; then
   echo "verify_tail.sh: $TAIL — MISSING"
@@ -41,7 +49,7 @@ python3 - "$TAIL" <<'PY'
 import json, sys
 path = sys.argv[1]
 try:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
 except Exception as e:
     print(f"verify_tail.sh: {path} — UNPARSEABLE: {e}")

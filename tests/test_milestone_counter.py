@@ -35,10 +35,24 @@ class MilestoneCounterTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        import os
+        import tempfile
+        cls._rt_td = tempfile.TemporaryDirectory()
+        cls._saved_rt = os.environ.get("AGY_GM_RUNTIME_DIR")
+        os.environ["AGY_GM_RUNTIME_DIR"] = cls._rt_td.name
         cls.mod = _import_app()
         # Bypass token gate
         cls.mod._token_ok = lambda: True
         cls.client = cls.mod.app.test_client()
+
+    @classmethod
+    def tearDownClass(cls):
+        import os
+        if cls._saved_rt is None:
+            os.environ.pop("AGY_GM_RUNTIME_DIR", None)
+        else:
+            os.environ["AGY_GM_RUNTIME_DIR"] = cls._saved_rt
+        cls._rt_td.cleanup()
 
     def setUp(self):
         # Reset shared stats state between tests

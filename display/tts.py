@@ -28,7 +28,8 @@ GEMINI_TTS_URL = (
     f"{GEMINI_TTS_MODEL}:generateContent"
 )
 
-KEY_FILE = Path.home() / ".config" / "open-tabletop-gm" / "tts.key"
+KEY_FILE = Path.home() / ".config" / "agy-tabletop-gm" / "tts.key"
+LEGACY_KEY_FILE = Path.home() / ".config" / "open-tabletop-gm" / "tts.key"
 
 # Curated 9-voice catalog. The full Gemini API exposes 30 voices; this set
 # is held to keep the per-block dropdown scannable. Extend VALID_VOICES and
@@ -55,7 +56,8 @@ DEFAULT_TIMEOUT = 30.0
 # voice or model never serves a stale clip. Bounded: once the directory passes
 # CACHE_MAX_BYTES, least-recently-used clips are deleted. GM_TTS_CACHE_MB=0
 # turns it off.
-CACHE_DIR_DEFAULT = Path.home() / ".cache" / "open-tabletop-gm" / "tts"
+CACHE_DIR_DEFAULT = Path.home() / ".cache" / "agy-tabletop-gm" / "tts"
+LEGACY_CACHE_DIR_DEFAULT = Path.home() / ".cache" / "open-tabletop-gm" / "tts"
 CACHE_MAX_BYTES_DEFAULT = 200 * 1024 * 1024
 
 
@@ -63,26 +65,30 @@ CACHE_MAX_BYTES_DEFAULT = 200 * 1024 * 1024
 
 def _get_api_key() -> Optional[str]:
     """Resolve the Gemini API key. Env vars take precedence over the key file."""
-    for env in ("GM_TTS_KEY", "GEMINI_API_KEY"):
+    for env in ("AGY_GM_TTS_KEY", "GM_TTS_KEY", "GEMINI_API_KEY"):
         v = os.environ.get(env)
         if v and v.strip():
             return v.strip()
-    if KEY_FILE.exists():
-        try:
-            return KEY_FILE.read_text(encoding="utf-8").strip() or None
-        except OSError:
-            return None
+    for kf in (KEY_FILE, LEGACY_KEY_FILE):
+        if kf.exists():
+            try:
+                val = kf.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+            except OSError:
+                pass
     return None
 
 
 def key_source() -> str:
     """Return a human description of where the key came from, for diagnostics."""
-    for env in ("GM_TTS_KEY", "GEMINI_API_KEY"):
+    for env in ("AGY_GM_TTS_KEY", "GM_TTS_KEY", "GEMINI_API_KEY"):
         v = os.environ.get(env)
         if v and v.strip():
             return f"env:{env}"
-    if KEY_FILE.exists() and KEY_FILE.read_text(encoding="utf-8").strip():
-        return f"file:{KEY_FILE}"
+    for kf in (KEY_FILE, LEGACY_KEY_FILE):
+        if kf.exists() and kf.read_text(encoding="utf-8").strip():
+            return f"file:{kf}"
     return "unset"
 
 
@@ -91,12 +97,16 @@ def key_source() -> str:
 # ── Clip cache ──────────────────────────────────────────────────────────────
 
 def cache_dir() -> Path:
-    raw = os.environ.get("GM_TTS_CACHE_DIR", "").strip()
-    return Path(raw).expanduser() if raw else CACHE_DIR_DEFAULT
+    raw = os.environ.get("AGY_GM_TTS_CACHE_DIR", "").strip() or os.environ.get("GM_TTS_CACHE_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    if not CACHE_DIR_DEFAULT.exists() and LEGACY_CACHE_DIR_DEFAULT.exists():
+        return LEGACY_CACHE_DIR_DEFAULT
+    return CACHE_DIR_DEFAULT
 
 
 def cache_max_bytes() -> int:
-    raw = os.environ.get("GM_TTS_CACHE_MB", "").strip()
+    raw = os.environ.get("AGY_GM_TTS_CACHE_MB", "").strip() or os.environ.get("GM_TTS_CACHE_MB", "").strip()
     if not raw:
         return CACHE_MAX_BYTES_DEFAULT
     try:

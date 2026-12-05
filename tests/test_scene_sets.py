@@ -64,7 +64,11 @@ class SceneScopingTests(unittest.TestCase):
         cls._td = tempfile.TemporaryDirectory()
         cls.root = pathlib.Path(cls._td.name)
         cls._env = os.environ.get("GM_CAMPAIGN_ROOT")
+        cls._agy_env = os.environ.get("AGY_GM_CAMPAIGN_ROOT")
+        cls._rt_env = os.environ.get("AGY_GM_RUNTIME_DIR")
+        os.environ["AGY_GM_CAMPAIGN_ROOT"] = str(cls.root)
         os.environ["GM_CAMPAIGN_ROOT"] = str(cls.root)
+        os.environ["AGY_GM_RUNTIME_DIR"] = str(cls.root / ".runtime")
         for name, system in (("neon", "cwn"), ("keep", "dnd5e"),
                              ("strike", "pf2e"), ("legacy", "")):
             d = cls.root / "campaigns" / name
@@ -86,10 +90,15 @@ class SceneScopingTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.m._active_campaign_name = cls._orig_active
         cls.m._broadcast = cls._orig_broadcast
-        if cls._env is None:
-            os.environ.pop("GM_CAMPAIGN_ROOT", None)
-        else:
-            os.environ["GM_CAMPAIGN_ROOT"] = cls._env
+        for k, v in (
+            ("GM_CAMPAIGN_ROOT", cls._env),
+            ("AGY_GM_CAMPAIGN_ROOT", cls._agy_env),
+            ("AGY_GM_RUNTIME_DIR", cls._rt_env),
+        ):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         cls._td.cleanup()
 
     def _campaign(self, name):

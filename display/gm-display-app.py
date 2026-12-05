@@ -12,7 +12,7 @@ Endpoints:
     GET  /ping               → health check
     POST /clear              → wipe text log and broadcast clear event
     POST /player-input         → legacy queue endpoint (check_input.py compat)
-    POST /player-input/drain   → drain legacy queue (check_input.py compat)
+    POST /player-input/drain   → claim a batch until /queue/consumed acknowledges its ID
     POST /player-input/stage   → stage an action for review before firing
     POST /player-input/ready   → mark a staged action as ready
     POST /player-input/unstage → remove a staged action
@@ -32,19 +32,27 @@ import sys
 import threading
 from collections import deque
 from typing import Optional
-from flask import (Flask, Response, request, render_template, jsonify,
+from flask import (Flask, Response, g, request, render_template, jsonify,
                    send_from_directory)
 from flask_cors import CORS
 
 _DISPLAY_DIR  = os.path.dirname(os.path.abspath(__file__))
 _SKILL_DIR    = os.path.dirname(_DISPLAY_DIR)
 SCRIPTS_DIR   = os.path.join(_SKILL_DIR, "scripts")
-LOG_FILE      = os.path.join(_DISPLAY_DIR, "text_log.json")
+DND5E_DIR     = os.path.join(_SKILL_DIR, "systems", "dnd5e")
+if _DISPLAY_DIR not in sys.path:
+    sys.path.insert(0, _DISPLAY_DIR)
+sys.dont_write_bytecode = True
+import input_batches
+from runtime_paths import rt  # writable runtime state dir (update-safe)
+
+LOG_FILE      = rt("text_log.json")
 _LOG_FALLBACK = LOG_FILE
 
 # SRD lookup module — degrades silently if dataset not built
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+for _p in (SCRIPTS_DIR, DND5E_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 try:
     import lookup as _lookup
     _SRD_AVAILABLE = True
@@ -58,8 +66,11 @@ import script_ranges
 from paths import (
     campaign_dir as _campaign_dir,
     find_campaign as _find_campaign,
+    filesystem_name,
+    validate_name,
     campaign_system as _campaign_system,
     characters_dir as _characters_dir,
+    is_project_mode as _is_project_mode,
 )
 
 # Audio module — degrades silently if numpy not installed
@@ -108,15 +119,14 @@ def _apply_campaign_sfx_languages() -> None:
         _audio.set_sfx_languages(valid)
 
 
-HELP_LOCK     = os.path.join(_DISPLAY_DIR, ".help-lock")
-CAMP_FILE     = os.path.join(_DISPLAY_DIR, ".campaign")
-STATS_FILE    = os.path.join(_DISPLAY_DIR, "stats.json")
-TOKEN_FILE    = os.path.join(_DISPLAY_DIR, ".token")
-INPUT_FILE    = os.path.join(_DISPLAY_DIR, "player_input.json")
-TRIGGER_FILE  = os.path.join(_DISPLAY_DIR, ".input_trigger")
-QUEUE_FILE    = os.path.join(_DISPLAY_DIR, ".input_queue")
-NARRATION_TARGET = os.path.join(_DISPLAY_DIR, "narration_target")  # set by display's Narration slider
-ROLL_PREFS_FILE  = os.path.join(_DISPLAY_DIR, "roll_prefs.json")   # per-character roll overrides
+HELP_LOCK        = rt(".help-lock")
+CAMP_FILE        = rt(".campaign")
+STATS_FILE       = rt("stats.json")
+TOKEN_FILE       = rt(".token")
+TRIGGER_FILE     = rt(".input_trigger")
+
+NARRATION_TARGET = rt("narration_target")  # set by display's Narration slider
+ROLL_PREFS_FILE  = rt("roll_prefs.json")   # per-character roll overrides
 
 _apply_campaign_sfx_languages()
 
@@ -237,7 +247,8 @@ _denied_devices:   set[str]       = set()
 _pending_devices:  dict[str, dict] = {}  # device_id -> {ip, first_seen}
 _devices_lock = threading.Lock()
 
-DEVICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".approved_devices.json")
+DEVICES_FILE         = rt(".approved_devices.json")
+PENDING_DEVICES_FILE = rt(".pending_devices.json")
 
 
 def _load_approved_devices() -> None:
@@ -262,18 +273,51 @@ def _persist_approved_devices() -> None:
     try:
         with open(DEVICES_FILE, "w", encoding="utf-8") as f:
             json.dump(ids, f)
+        os.chmod(DEVICES_FILE, 0o600)
     except Exception as e:
         print(f"[display] warning: could not persist approved devices: {e}", file=sys.stderr)
 
 
+def _persist_pending_devices() -> None:
+    """Persist pending devices to disk so they survive app restarts. Must be called WITHOUT _devices_lock held."""
+    with _devices_lock:
+        data = list(_pending_devices.values())
+    try:
+        with open(PENDING_DEVICES_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.chmod(PENDING_DEVICES_FILE, 0o600)
+    except Exception as e:
+        print(f"[display] warning: could not persist pending devices: {e}", file=sys.stderr)
+
+
+def _load_pending_devices() -> None:
+    try:
+        with open(PENDING_DEVICES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            with _devices_lock:
+                for d in data:
+                    if isinstance(d, dict) and d.get("id"):
+                        if d["id"] not in _approved_devices and d["id"] not in _denied_devices:
+                            _pending_devices[d["id"]] = d
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"[display] warning: could not load pending devices: {e}", file=sys.stderr)
+
+
 _load_approved_devices()
+_load_pending_devices()
 
 
 # A casual home-LAN game doesn't need a per-device approval gate — it's friction
 # (every phone sits on "Awaiting approval" until the GM taps a card). Default:
 # trust any device that can already reach the server. Set GM_REQUIRE_APPROVAL=1
 # to restore the approve/deny gate (e.g. on an untrusted/shared network).
-_REQUIRE_APPROVAL = os.environ.get("GM_REQUIRE_APPROVAL", "").strip().lower() in ("1", "true", "yes", "on")
+_REQUIRE_APPROVAL = (
+    os.environ.get("AGY_GM_REQUIRE_APPROVAL", "").strip()
+    or os.environ.get("GM_REQUIRE_APPROVAL", "").strip()
+).lower() in ("1", "true", "yes", "on")
 
 
 def _device_ok(device_id: str, ip: str) -> str:
@@ -281,6 +325,7 @@ def _device_ok(device_id: str, ip: str) -> str:
     if not device_id:
         return "denied"
     _need_persist = False
+    _need_persist_pending = False
     with _devices_lock:
         if device_id in _approved_devices:
             return "approved"
@@ -298,29 +343,24 @@ def _device_ok(device_id: str, ip: str) -> str:
                 "ip":         ip,
                 "first_seen": _time.time(),
             }
+            _need_persist_pending = True
             _broadcast({"device_request": {"id": device_id, "ip": ip}})
     if _need_persist:
         _persist_approved_devices()
         return "approved"
+    if _need_persist_pending:
+        _persist_pending_devices()
     return "pending"
 
 
 # ─── Staged input system ──────────────────────────────────────────────────────
 # Players stage their actions from the display companion UI. When all expected
-# players mark ready, the combined action is written to TRIGGER_FILE for
-# wrapper.py to inject into Claude's PTY stdin.
+# players mark ready, the combined action becomes one durable FIFO batch.
 
 _staged: dict[str, dict] = {}   # {char_name: {text, ready, timestamp}}
 _staged_lock = threading.Lock()
 _expected_count = 1             # updated when stats arrive; min 1
 _autorun_threshold: Optional[int] = None  # overrides _expected_count when set via push_stats --autorun-threshold
-
-# Tracks which character names are currently sitting in .input_queue waiting
-# for the DM to press Enter. Set when queue is written, cleared when wrapper
-# POSTs /queue/consumed after injection. Persists through page reloads via SSE
-# initial data and is broadcast to all connected clients on change.
-_queue_status: list = []
-_queue_status_lock = threading.Lock()
 
 # Last autorun cycle broadcast — replayed on SSE reconnect so late-joining
 # clients start the countdown from the correct elapsed position.
@@ -351,12 +391,7 @@ def _staged_snapshot() -> dict:
 
 
 def _check_auto_trigger() -> None:
-    """Move staged-and-ready actions into the DM-gated queue file (.input_queue).
-
-    .input_queue is NOT injected immediately — wrapper.py picks it up the next
-    time the DM presses Enter (or Claude explicitly triggers via .input_trigger).
-    This gives the DM control over when player actions enter Claude's context.
-    """
+    """Commit one complete batch before dismissing the ready actions."""
     with _staged_lock:
         if not _staged:
             return
@@ -366,22 +401,36 @@ def _check_auto_trigger() -> None:
         enough          = len(_staged) >= threshold or everybody_ready
         if not (all_ready and enough):
             return
-        char_names = list(_staged.keys())
-        lines      = [f'[{c}]: {e["text"]}' for c, e in _staged.items()]
-        content    = "\n".join(lines)
+        input_batches.enqueue([{"character": name, "text": entry["text"]} for name, entry in _staged.items()])
         _staged.clear()
+    _broadcast({"staged_inputs": {}, **_queue_state()})
 
+
+def _queue_state():
+    entries = input_batches.pending()
+    return {"pending_input": entries, "queue_status": list(dict.fromkeys(
+        e["character"] for e in entries if isinstance(e, dict) and e.get("character")
+    ))}
+
+
+def _valid_component(name):
+    if not isinstance(name, str):
+        return False
     try:
-        with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-            f.write(content)
-    except Exception:
-        char_names = []
+        return bool(validate_name(name).strip())
+    except ValueError:
+        return False
 
-    if char_names:
-        with _queue_status_lock:
-            _queue_status.clear()
-            _queue_status.extend(char_names)
-    _broadcast({"staged_inputs": {}, "queue_status": list(char_names)})
+
+
+def _campaign_path(name):
+    if not _valid_component(name):
+        raise ValueError("Invalid campaign name")
+    directory = _find_campaign(name)
+    # Resolve the parent separately so a campaign symlink cannot change the data root.
+    if directory.resolve() != directory.parent.resolve() / directory.name:
+        raise ValueError("Campaign directory outside its data root")
+    return directory
 
 
 def _token_ok() -> bool:
@@ -397,6 +446,24 @@ _ICONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 app = Flask(__name__)
 app.config['TEMPLATES_AUTO_RELOAD'] = True
 CORS(app)
+
+# A campaign switch and updates to the active campaign's buffers share a lock.
+# SSE only needs it while preparing the initial replay, not during streaming.
+_campaign_lock = threading.RLock()
+
+
+@app.before_request
+def _lock_campaign():
+    if request.path in ("/chunk", "/stats", "/clear", "/stream", "/health", "/dice-request") or request.path.startswith(("/dice-request/", "/player-input", "/character/")):
+        _campaign_lock.acquire()
+        g.holds_campaign_lock = True
+
+
+@app.teardown_request
+def _unlock_campaign(error):
+    if g.pop("holds_campaign_lock", False):
+        _campaign_lock.release()
+
 
 # Wire audio broadcast after _broadcast is defined (see bottom of file)
 # — done lazily via set_broadcast() called after app is created.
@@ -1019,7 +1086,7 @@ def _get_log_file() -> str:
     try:
         camp = open(CAMP_FILE, encoding="utf-8").read().strip()
         if camp:
-            return str(_campaign_dir(camp) / "text_log.json")
+            return str(_campaign_path(camp) / "text_log.json")
     except Exception:
         pass
     return _LOG_FALLBACK
@@ -1093,7 +1160,7 @@ def _get_tail_file() -> "str | None":
     try:
         camp = open(CAMP_FILE, encoding="utf-8").read().strip()
         if camp:
-            return str(_campaign_dir(camp) / "session_tail.json")
+            return str(_campaign_path(camp) / "session_tail.json")
     except Exception:
         pass
     return None
@@ -1200,35 +1267,40 @@ _current_stats: dict = {}
 _stats_lock = threading.Lock()
 
 
+def _sidebar_path():
+    try:
+        camp = pathlib.Path(CAMP_FILE).read_text(encoding="utf-8").strip()
+        if camp:
+            return _campaign_path(camp) / "display-stats.json"
+    except FileNotFoundError:
+        pass
+    return pathlib.Path(STATS_FILE)
+
+
 def _persist_stats() -> None:
+    with _stats_lock:
+        data = json.dumps(_current_stats)
+    for path in {_sidebar_path(), pathlib.Path(STATS_FILE)}:
+        path.write_text(data, encoding="utf-8")
+
+
+def _load_stats(*, startup=False) -> None:
+    global _expected_count
+    path = _sidebar_path()
+    if startup and not path.exists():
+        path = pathlib.Path(STATS_FILE)  # upgrade the old running campaign's sidebar
     try:
-        with _stats_lock:
-            data = dict(_current_stats)
-        with open(STATS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    except Exception:
-        pass
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    with _stats_lock:
+        _current_stats.clear()
+        _current_stats.update(data)
+        _expected_count = max(1, len(data.get("players", [])))
 
 
-def _load_stats() -> None:
-    try:
-        with open(STATS_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        with _stats_lock:
-            _current_stats.update(data)
-    except Exception:
-        pass
+_load_stats(startup=True)
 
-
-_load_stats()
-
-
-# ─── Player input queue ───────────────────────────────────────────────────────
-# Stores actions submitted from the display companion (iPad etc.) until the DM
-# triggers the next turn. Drained by check_input.py via /player-input/drain.
-
-_input_queue: list[dict] = []
-_input_lock = threading.Lock()
 
 # Pending GM-issued dice requests: request_id → {chars: set[str], meta: {...}, started_at: float}
 # A request is "complete" when its chars set is empty (every prescribed player rolled).
@@ -1243,26 +1315,6 @@ def _dice_pending_snapshot() -> list:
             {"request_id": rid, "pending": sorted(e["chars"]), "label": e["meta"].get("label", "")}
             for rid, e in _dice_pending.items() if e["chars"]
         ]
-
-
-def _load_input_queue() -> None:
-    global _input_queue
-    try:
-        with open(INPUT_FILE, encoding="utf-8") as f:
-            _input_queue = json.load(f)
-    except Exception:
-        _input_queue = []
-
-
-def _persist_input_queue() -> None:
-    try:
-        with open(INPUT_FILE, "w", encoding="utf-8") as f:
-            json.dump(_input_queue, f)
-    except Exception:
-        pass
-
-
-_load_input_queue()
 
 
 def _broadcast(payload: dict) -> None:
@@ -1362,11 +1414,22 @@ def srd_lookup():
     if not _SRD_AVAILABLE or _lookup is None:
         return jsonify({"found": False, "error": "SRD dataset not loaded"}), 503
 
-    text = _lookup.lookup_with_level(name, category=category, level=level)
+    campaign = _active_campaign_name()
+    try:
+        with _stats_lock:
+            displayed_edition = _current_stats.get("system_version")
+        ruleset = _lookup.edition(campaign, displayed_edition)
+    except ValueError as e:
+        return jsonify({"found": False, "error": str(e)}), 400
+    if not _lookup.dataset_path(ruleset).is_file():
+        return jsonify({"found": False, "ruleset": ruleset,
+                        "error": f"Prepare D&D {ruleset} with {_lookup.recovery_command(ruleset)}"}), 503
+    text = _lookup.lookup_with_level(name, category=category, level=level, ruleset=ruleset)
     if text:
-        rec = _lookup.lookup_record(name, category=category)
+        rec = _lookup.lookup_record(name, category=category, ruleset=ruleset)
         resolved_cat = (rec or {}).get("_cat", category or "")
-        return jsonify({"found": True, "name": name, "category": resolved_cat, "text": text})
+        return jsonify({"found": True, "name": name, "ruleset": ruleset,
+                        "category": resolved_cat, "text": text})
     # Not found — offer near-miss "did you mean?" suggestions (typo recovery)
     # plus a reference link so the frontend can still link out. `ref` is {} when
     # there is no VERIFIED destination for this category, and the frontend
@@ -1375,7 +1438,7 @@ def srd_lookup():
     ref = _lookup.reference_url(name, category=category)
     suggestions = []
     try:
-        for sg_name, sg_cat in _lookup.suggest(name, category=category, n=3):
+        for sg_name, sg_cat in _lookup.suggest(name, category=category, ruleset=ruleset, n=3):
             suggestions.append({"name": sg_name, "category": sg_cat})
     except Exception:
         pass  # suggestion is best-effort; never fail the lookup over it
@@ -1439,37 +1502,62 @@ def chunk():
         return "Forbidden", 403
     data = request.get_json(silent=True) or {}
 
+    if "expected_campaign" in data and data["expected_campaign"] != (_active_campaign_name() or ""):
+        return "Campaign has changed", 409
+
     # Campaign registration — write .campaign file and reload log + tail for correct
     # per-campaign replay. Sent by send.py --set-campaign at /gm load. May arrive with
     # or without text.
     if "campaign" in data:
+        name = data["campaign"]
         try:
-            with open(CAMP_FILE, "w", encoding="utf-8") as f:
-                f.write(str(data["campaign"]).strip())
+            directory = _campaign_path(name)
+            if not directory.is_dir():
+                return "Campaign does not exist", 404
+        except ValueError:
+            return "Bad campaign name", 400
+        old = _active_campaign_name()
+        if old != name:
+            if old and _campaign_path(old).is_dir():
+                _persist_stats()
+            # Migrate any legacy input under the old campaign before changing the marker.
+            input_batches.pending()
+            marker = pathlib.Path(CAMP_FILE)
+            temp = marker.with_suffix(".tmp")
+            temp.write_text(name, encoding="utf-8")
+            temp.replace(marker)
+            with _text_log_lock:
+                _text_log.clear()
+            with _tail_lock:
+                _tail_buffer.clear()
+            global _autorun_threshold, _autorun_cycle
+            with _staged_lock:
+                _staged.clear()
+                _autorun_threshold = None
+            with _autorun_cycle_lock:
+                _autorun_cycle = None
+            with _dice_pending_lock:
+                cancelled = list(_dice_pending)
+                _dice_pending.clear()
+            for rid in cancelled:
+                _broadcast({"dice_request_cancelled": rid})
             _load_log()
             _load_tail()
-        except Exception:
-            pass
-        # A campaign on another system brings another scene set: put that
-        # set's scene on screen now rather than leaving the old one up until
-        # the narration happens to name a new place.
-        try:
+            _load_stats()
             _switch_scene_set()
-        except Exception:
-            pass
-        # Resolve and stash the system version for this campaign so the sidebar
-        # badge can render. Empty string when the field is unset (legacy
-        # campaigns predating the field — they should be migrated via
-        # scripts/migrate_system_version.py at /gm load). Wrapped in try/except
-        # so a missing paths import or malformed state.md never breaks /chunk.
-        try:
-            from paths import campaign_system_version as _campaign_system_version
-            _sv = _campaign_system_version(str(data["campaign"]).strip())
-            with _stats_lock:
-                _current_stats["system_version"] = _sv
-                _broadcast({"stats": dict(_current_stats)})
-        except Exception:
-            pass
+            _apply_campaign_sfx_languages()
+            with _text_log_lock:
+                replay = list(_text_log)
+            _broadcast({"clear": True})
+            _broadcast({"replay_batch": replay, "staged_inputs": {}, "dice_pending": [], "autorun_waiting": False, **_queue_state()})
+        from paths import campaign_system_version
+        with _stats_lock:
+            _current_stats["system_version"] = campaign_system_version(name)
+            sidebar = dict(_current_stats)
+        _persist_stats()
+        _broadcast({"stats": sidebar})
+        if set(data) == {"campaign"}:
+            return "", 204
 
     # Milestone award/spend — system-agnostic event for "the GM rewarded great play".
     # Renders as a gold-glow block in the feed. The system module supplies the label
@@ -1488,6 +1576,21 @@ def chunk():
         if is_milestone_award and data.get("reason"):
             payload["reason"] = str(data["reason"]).strip()[:240]
             log_entry["reason"] = payload["reason"]
+        with _text_log_lock:
+            _text_log.append(log_entry)
+        with _tail_lock:
+            _tail_buffer.append(log_entry)
+        _persist_log()
+        _persist_tail()
+        _broadcast(payload)
+        return "", 204
+
+    is_xp_award = bool(data.get("xp_award"))
+    if is_xp_award:
+        xp_data = data.get("xp_award") if isinstance(data.get("xp_award"), dict) else {}
+        summary = str(xp_data.get("summary") or data.get("text") or "").strip()[:240]
+        payload = {"xp_award": xp_data, "text": summary}
+        log_entry = {"xp_award": xp_data, "text": summary}
         with _text_log_lock:
             _text_log.append(log_entry)
         with _tail_lock:
@@ -1569,18 +1672,61 @@ def chunk():
     return "", 204
 
 
+def _set_turn_order(update, *, restoring=False):
+    """Apply a snapshot or cursor update; return the actor starting a new turn."""
+    previous = _current_stats.get("turn_order") or {}
+    if update is None:
+        _current_stats["turn_order"] = None
+        return None
+    snapshot = "order" in update
+    turn = {"order": [], "current": None, "round": 1}
+    if not snapshot and isinstance(previous, dict):
+        turn.update(previous)
+    turn.update(update)
+    _current_stats["turn_order"] = turn
+    current = update.get("current")
+    if snapshot or restoring or not current:
+        return None
+    previous = previous if isinstance(previous, dict) else {}
+    # A standalone round correction has no actor event. A single-combatant
+    # encounter advances when its explicit current+round pair moves forward.
+    try:
+        old_round = int(previous.get("round", 1))
+    except (TypeError, ValueError):
+        old_round = 1
+    new_round = update.get("round", old_round)
+    old_actor = str(previous.get("current") or "").casefold()
+    if new_round < old_round or (current.casefold() == old_actor and new_round == old_round):
+        return None
+    return current.casefold()
+
+
 @app.route("/stats", methods=["POST"])
 def stats():
-    """Receive character/combat stat updates. Merges players by name, replaces turn_order.
+    """Merge player stats and apply turn snapshots or cursor updates.
 
-    Pass replace_players=true to replace the entire player list (use on /dnd load to
+    Pass replace_players=true to replace the entire player list (use on /gm load to
     prevent stale characters from a previous campaign persisting in the sidebar).
     """
     if not _token_ok():
         return "Forbidden", 403
     data = request.get_json(silent=True) or {}
+    if "expected_campaign" in data and data["expected_campaign"] != (_active_campaign_name() or ""):
+        return "Campaign has changed", 409
     if not data:
         return "", 204
+
+    update = data.get("turn_order")
+    if update is not None:
+        if (not isinstance(update, dict)
+                or ("order" in update and not isinstance(update["order"], list))
+                or (update.get("current") is not None and not isinstance(update["current"], str))):
+            return "Invalid turn order", 400
+        if "round" in update:
+            try:
+                update["round"] = int(update["round"])
+            except (TypeError, ValueError):
+                return "Invalid round number", 400
 
     _effect_expire_events: list[dict] = []
     with _stats_lock:
@@ -1671,7 +1817,7 @@ def stats():
                             ]
                             # If the ended effect was concentration, also clear it
                             if removed and any(e.get("concentration") for e in removed):
-                                if match.get("concentration", "").lower() == spell_lower:
+                                if (match.get("concentration") or "").lower() == spell_lower:
                                     match["concentration"] = None
                         elif key == "_milestone_inc":
                             # val is the label string ("Inspiration" / "Bennie" / etc.).
@@ -1698,16 +1844,11 @@ def stats():
                         {k: v for k, v in incoming.items() if k not in _MUTATION_KEYS}
                     )
 
-        # turn_order replaces entirely (None = clear); also ticks round-based effects
-        _effect_expire_events: list[dict] = []
         if "turn_order" in data:
-            new_to = data["turn_order"]
-            _current_stats["turn_order"] = new_to
-            # Decrement round-based effects for the actor whose turn just started
-            if new_to and isinstance(new_to, dict) and new_to.get("current"):
-                actor = new_to["current"].lower()
+            actor = _set_turn_order(update, restoring=data.get("replace_players", False))
+            if actor:
                 for p in _current_stats.get("players", []):
-                    if p.get("name", "").lower() != actor:
+                    if p.get("name", "").casefold() != actor:
                         continue
                     kept, expired = [], []
                     for eff in p.get("effects", []):
@@ -1723,7 +1864,7 @@ def stats():
                     p["effects"] = kept
                     for eff in expired:
                         was_conc = eff.get("concentration", False)
-                        if was_conc and p.get("concentration", "").lower() == eff["name"].lower():
+                        if was_conc and (p.get("concentration") or "").lower() == eff["name"].lower():
                             p["concentration"] = None
                         _effect_expire_events.append({
                             "owner": p["name"],
@@ -2112,7 +2253,7 @@ def help_request():
 
     # Atomic lock: O_EXCL fails if file already exists — no race condition
     try:
-        fd = os.open(HELP_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY, encoding="utf-8")
+        fd = os.open(HELP_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.close(fd)
     except FileExistsError:
         return "Already running", 409
@@ -2165,12 +2306,8 @@ def player_input():
         "timestamp": time.time(),
     }
 
-    with _input_lock:
-        _input_queue.append(entry)
-        current = list(_input_queue)
-
-    _persist_input_queue()
-    _broadcast({"pending_input": current})
+    input_batches.enqueue([entry])
+    _broadcast(_queue_state())
     return "", 204
 
 
@@ -2196,6 +2333,22 @@ def player_dice():
     adv       = str(data.get("advantage", "normal")).strip().lower()
     label     = re.sub(r"[`\\$]", "", str(data.get("label", ""))[:60]).strip()
     req_id    = str(data.get("request_id", "")).strip()[:24]
+
+    if req_id:
+        with _dice_pending_lock:
+            entry = _dice_pending.get(req_id)
+            if entry is None:
+                return jsonify({"error": "Expired or unknown dice request"}), 404
+            previous = entry["results"].get(character.casefold())
+            if previous:
+                return jsonify(previous), 200
+            target = next((c for c in entry["chars"] if c.casefold() == character.casefold()), None)
+            if target is None and not entry["any"]:
+                return jsonify({"error": "Character is not a target of this request"}), 409
+            if target is not None:
+                character = target
+            meta = entry["meta"]
+            spec, modifier, adv, label = meta["spec"], meta["modifier"], meta["advantage"], meta["label"]
 
     m = re.fullmatch(r"(\d{1,2})d(\d{1,3})", spec)
     if not m:
@@ -2231,7 +2384,7 @@ def player_dice():
     text   = f"{character} rolls {spec}{mod_str}: {breakdown} = {total}{suffix}"
 
     payload   = {"text": text, "dice": True}
-    log_entry = {"text": text, "dice": True}
+    log_entry = {"text": text, "dice": True, "request_id": req_id}
     try:
         _camp_stamp = open(CAMP_FILE, encoding="utf-8").read().strip()
         if _camp_stamp:
@@ -2247,36 +2400,15 @@ def player_dice():
     _persist_tail()
     _broadcast(payload)
 
-    # Correlate against any pending DM request. Case-insensitive match on the
-    # character name — drop them from the request's expected-rollers set.
-    pending_changed = False
+    result = {"character": character, "spec": spec, "modifier": modifier, "advantage": adv,
+              "rolls": rolls, "kept": kept, "both": both, "subtotal": subtotal,
+              "total": total, "text": text, "request_id": req_id or None}
     if req_id:
         with _dice_pending_lock:
-            entry = _dice_pending.get(req_id)
-            if entry is not None:
-                ci = character.lower()
-                matched = next((c for c in entry["chars"] if c.lower() == ci), None)
-                if matched is not None:
-                    entry["chars"].discard(matched)
-                    pending_changed = True
-                    if not entry["chars"]:
-                        _dice_pending.pop(req_id, None)
-    if pending_changed:
+            entry["results"][character.casefold()] = result
+            entry["chars"].discard(character)
         _broadcast({"dice_pending": _dice_pending_snapshot()})
-
-    return jsonify({
-        "character": character,
-        "spec": spec,
-        "modifier": modifier,
-        "advantage": adv,
-        "rolls": rolls,
-        "kept": kept,
-        "both": both,
-        "subtotal": subtotal,
-        "total": total,
-        "text": text,
-        "request_id": req_id or None,
-    }), 200
+    return jsonify(result), 200
 
 
 @app.route("/dice-request", methods=["POST"])
@@ -2312,7 +2444,8 @@ def dice_request():
     label     = re.sub(r"[`\\$]", "", str(data.get("label", ""))[:60]).strip()
     dc        = data.get("dc")
 
-    if not re.fullmatch(r"\d{1,2}d\d{1,3}", spec):
+    shape = re.fullmatch(r"(\d{1,2})d(\d{1,3})", spec)
+    if not shape or not (1 <= int(shape[1]) <= 20 and 2 <= int(shape[2]) <= 100):
         return jsonify({"error": "bad spec"}), 400
     if adv not in ("normal", "advantage", "disadvantage"):
         adv = "normal"
@@ -2323,13 +2456,17 @@ def dice_request():
 
     # Only register pending entries for explicit named targets. "any" is fire-and-forget.
     trackable = [c for c in chars if c.lower() != "any"]
+    with _dice_pending_lock:
+        # Keep recent completed rolls as receipts. An expired ID always fails closed.
+        completed = [rid for rid, entry in _dice_pending.items() if not entry["chars"]]
+        for rid in completed[:-255]:
+            del _dice_pending[rid]
+        _dice_pending[request_id] = {
+            "chars": set(trackable), "any": any(c.casefold() == "any" for c in chars), "results": {},
+            "meta": {"spec": spec, "modifier": modifier, "advantage": adv, "label": label, "dc": dc_val},
+            "started_at": time.time(),
+        }
     if trackable:
-        with _dice_pending_lock:
-            _dice_pending[request_id] = {
-                "chars": set(trackable),
-                "meta": {"spec": spec, "modifier": modifier, "advantage": adv, "label": label, "dc": dc_val},
-                "started_at": time.time(),
-            }
         _broadcast({"dice_pending": _dice_pending_snapshot()})
 
     # Targets with no live phone bound → the main display should roll on-screen.
@@ -2357,20 +2494,15 @@ def dice_request():
 
 @app.route("/dice-request/<request_id>", methods=["GET"])
 def dice_request_status(request_id):
-    """Poll a dice request's completion state.
-
-    Returns 200 with {complete, pending, label, started_at}. A request that
-    never existed (or has already fully drained) reports complete=True with
-    an empty pending list — send.py --wait treats both identically.
-    """
+    """Return pending targets and their authoritative roll receipts."""
     if not _token_ok():
         return "Forbidden", 403
     with _dice_pending_lock:
         entry = _dice_pending.get(request_id)
-        if entry is None or not entry["chars"]:
-            return jsonify({"complete": True, "pending": []}), 200
+        if entry is None:
+            return jsonify({"error": "Expired or unknown dice request"}), 404
         return jsonify({
-            "complete": False,
+            "complete": not entry["chars"], "results": entry["results"],
             "pending": sorted(entry["chars"]),
             "label": entry["meta"].get("label", ""),
             "started_at": entry["started_at"],
@@ -2407,39 +2539,36 @@ def get_character_sheet(character):
     if not _token_ok():
         return "Forbidden", 403
 
-    safe = re.sub(r"[^A-Za-z0-9 _-]", "", character).strip()[:50]
-    if not safe:
+    if not _valid_component(character):
         return "Bad character name", 400
-
-    try:
-        camp = open(CAMP_FILE, encoding="utf-8").read().strip()
-    except Exception:
-        camp = ""
-    # Sanitise the campaign name with the same allowlist + length cap as the
-    # character argument. CAMP_FILE is writable by anyone inside the LAN+token
-    # trust boundary (via push_stats.py --set-campaign), so a malicious value
-    # here could pivot to arbitrary `<name>.md` reads via os.path.join.
-    camp = re.sub(r"[^A-Za-z0-9_-]", "", camp)[:50]
-
-    candidates = []
+    filename = filesystem_name(f"{character}.md")
+    camp = _active_campaign_name()
+    roots = []
     if camp:
-        candidates.append(str(_find_campaign(camp) / "characters" / f"{safe}.md"))
-    candidates.append(str(_characters_dir() / f"{safe}.md"))
-    # Legacy Claude-skill global roster — final fallback for older installs.
-    candidates.append(os.path.expanduser(f"~/.claude/dnd/characters/{safe}.md"))
-
-    for path in candidates:
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    body = f.read()
-            except Exception as e:
-                return f"Read error: {e}", 500
-            return Response(body, mimetype="text/markdown; charset=utf-8")
-
-    return f"No sheet found for '{safe}' in campaign '{camp}'", 404
-
-
+        try:
+            directory = _campaign_path(camp)
+        except ValueError:
+            return "Bad campaign name", 400
+        roots.append((directory, pathlib.Path("characters") / filename, "campaign"))
+    roster = _characters_dir()
+    roots.append((roster.parent, pathlib.Path(roster.name) / filename, "roster"))
+    if not _is_project_mode():
+        for legacy in ("~/open-tabletop-gm", "~/.claude/dnd"):
+            roots.append((pathlib.Path(legacy).expanduser(), pathlib.Path("characters") / filename, "legacy"))
+    for root, relative, source in roots:
+        # Both nested directories and the sheet itself can be symlinks.
+        sheet = (root / relative).resolve()
+        expected = root.resolve() / relative.parent
+        if not sheet.is_relative_to(expected):
+            return "Sheet outside character directory", 403
+        try:
+            body = sheet.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "Unable to read character sheet", 500
+        return Response(body, content_type="text/markdown; charset=utf-8", headers={"X-GM-Sheet-Source": source})
+    return "No sheet found", 404
 
 
 @app.route("/device/approve", methods=["POST"])
@@ -2451,6 +2580,8 @@ def device_approve():
     with _devices_lock:
         _pending_devices.pop(device_id, None)
         _approved_devices.add(device_id)
+    _persist_approved_devices()
+    _persist_pending_devices()
     _broadcast({"device_approved": device_id})
     return "", 204
 
@@ -2464,6 +2595,7 @@ def device_deny():
     with _devices_lock:
         _pending_devices.pop(device_id, None)
         _denied_devices.add(device_id)
+    _persist_pending_devices()
     _broadcast({"device_denied": device_id})
     return "", 204
 
@@ -2610,63 +2742,35 @@ def skip_input():
 
 @app.route("/queue/consumed", methods=["POST"])
 def queue_consumed():
-    """Called by wrapper.py after it injects .input_queue into the PTY.
-
-    Clears the server-side queue_status and broadcasts to all clients so
-    the 'Queued — fires on DM Enter' indicator disappears on every display.
-    Token required (called from localhost by the wrapper, but checked for
-    consistency).
-    """
+    """Acknowledge an identified claim or refresh the indicator after local delivery."""
     if not _token_ok():
         return "Forbidden", 403
-    with _queue_status_lock:
-        _queue_status.clear()
-    _broadcast({"queue_status": [], "dm_processing": True})
+    data = request.get_json(silent=True) or {}
+    if "batch_id" in data and not input_batches.acknowledge(data["batch_id"], data.get("consumer")):
+        return "Batch belongs to another consumer", 409
+    _broadcast({**_queue_state(), "dm_processing": True})
     return "", 204
 
 
 @app.route("/player-input/submit-now", methods=["POST"])
 def submit_now():
-    """Promote .input_queue → .input_trigger for immediate injection.
-
-    Called by the DM or Claude when they want to process queued player actions
-    right now rather than waiting for the DM's next CLI Enter press.
-    Token required (DM-only action).
-    """
+    """Wake the PTY reader without moving or clearing any player actions."""
     if not _token_ok():
         return "Forbidden", 403
-    try:
-        content = open(QUEUE_FILE, encoding="utf-8").read()
-        os.unlink(QUEUE_FILE)
-    except FileNotFoundError:
-        return "No queue", 204
-    except Exception:
-        return "Error", 500
-    try:
-        with open(TRIGGER_FILE, "w", encoding="utf-8") as f:
-            f.write(content)
-    except Exception:
-        return "Error", 500
+    pathlib.Path(TRIGGER_FILE).touch()
     return "", 204
 
 
 @app.route("/player-input/drain", methods=["POST"])
 def drain_player_input():
-    """Read and clear the player input queue. Called by check_input.py at turn start.
-
-    Returns the drained entries as JSON, then broadcasts pending_input: [] to
-    clear the indicator on all connected displays.
-    """
+    """Claim the FIFO head. The client acknowledges it after delivery at /queue/consumed."""
     if not _token_ok():
         return "Forbidden", 403
-
-    with _input_lock:
-        drained = list(_input_queue)
-        _input_queue.clear()
-
-    _persist_input_queue()
-    _broadcast({"pending_input": []})
-    return jsonify(drained), 200
+    data = request.get_json(silent=True) or {}
+    consumer = data.get("consumer")
+    if not isinstance(consumer, str) or not consumer or len(consumer) > 200:
+        return "Supply a consumer ID to retry or acknowledge this batch", 400
+    return jsonify(input_batches.claim(consumer) or {"batch_id": None, "entries": []})
 
 
 @app.route("/stream")
@@ -2696,20 +2800,12 @@ def stream():
         if _current_stats:
             q.put_nowait({"stats": dict(_current_stats)})
 
-    # Send current input queue so the pending indicator is accurate on reconnect.
-    with _input_lock:
-        if _input_queue:
-            q.put_nowait({"pending_input": list(_input_queue)})
+    q.put_nowait(_queue_state())
 
     # Send current staged inputs so the panel reflects live state on reconnect.
     with _staged_lock:
         if _staged:
             q.put_nowait({"staged_inputs": _staged_snapshot()})
-
-    # Send current queue status so the 'Queued' indicator survives page reload.
-    with _queue_status_lock:
-        if _queue_status:
-            q.put_nowait({"queue_status": list(_queue_status)})
 
     # Send current pending dice requests so the "Waiting on…" badge survives reload.
     snap = _dice_pending_snapshot()
@@ -2788,29 +2884,5 @@ if __name__ == "__main__":
     if _audio:
         _audio.set_broadcast(_broadcast)
 
-    host = "0.0.0.0" if _LAN_MODE else "localhost"
-    # TLS — only enabled when --tls is explicitly passed; HTTP is the default.
-    _display_dir = os.path.dirname(os.path.abspath(__file__))
-    _cert = os.path.join(_display_dir, "cert.pem")
-    _key  = os.path.join(_display_dir, "key.pem")
-    ssl_ctx = (_cert, _key) if (_TLS_MODE and os.path.exists(_cert) and os.path.exists(_key)) else None
-    scheme  = "https" if ssl_ctx else "http"
-
-    # Write .scheme so push_stats.py / send.py / autorun_wait.py know which to use
-    try:
-        with open(os.path.join(_display_dir, ".scheme"), "w", encoding="utf-8") as _sf:
-            _sf.write(scheme)
-    except OSError:
-        pass
-
-    if _LAN_MODE:
-        print(f"GM Display — LAN mode (0.0.0.0:5001) [{scheme.upper()}]")
-        print(f"  Local:  {scheme}://localhost:5001")
-        print("  Token stored at:", TOKEN_FILE)
-        print("  POST endpoints require X-DND-Token header (send.py/push_stats.py handle this automatically)")
-        print()
-    else:
-        print(f"GM Display — Flask server starting on {scheme}://localhost:5001")
-        print(f"Open {scheme}://localhost:5001 in your browser, then Chromecast the tab.")
-        print()
-    app.run(host=host, port=5001, threaded=True, debug=False, ssl_context=ssl_ctx)
+    from lifecycle import serve
+    serve(app, _LAN_MODE, _TLS_MODE)

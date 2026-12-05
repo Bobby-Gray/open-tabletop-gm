@@ -154,7 +154,7 @@ class CliTests(unittest.TestCase):
             d = pathlib.Path(td) / "campaigns" / "pf"
             d.mkdir(parents=True)
             (d / "state.md").write_text("**System Module:** pf2e\n", encoding="utf-8")
-            env = dict(os.environ, GM_CAMPAIGN_ROOT=td)
+            env = dict(os.environ, AGY_GM_CAMPAIGN_ROOT=td, GM_CAMPAIGN_ROOT=td)
             # d20+40 vs DC 15 beats the DC by 10 on any natural, so PF2e says
             # CRITICAL SUCCESS — or, on a natural 1, SUCCESS with the shift
             # named. 5e would print a bare SUCCESS either way.

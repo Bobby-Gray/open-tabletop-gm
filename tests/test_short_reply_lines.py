@@ -25,6 +25,11 @@ class ShortReplyTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        import os
+        import tempfile
+        cls._rt_td = tempfile.TemporaryDirectory()
+        cls._saved_rt = os.environ.get("AGY_GM_RUNTIME_DIR")
+        os.environ["AGY_GM_RUNTIME_DIR"] = cls._rt_td.name
         spec = importlib.util.spec_from_file_location(
             "gmapp_chrome", ROOT / "display" / "gm-display-app.py")
         cls.m = importlib.util.module_from_spec(spec)
@@ -32,6 +37,15 @@ class ShortReplyTests(unittest.TestCase):
             spec.loader.exec_module(cls.m)
         except Exception as exc:                      # flask/deps absent
             raise unittest.SkipTest(f"display app not importable: {exc}")
+
+    @classmethod
+    def tearDownClass(cls):
+        import os
+        if cls._saved_rt is None:
+            os.environ.pop("AGY_GM_RUNTIME_DIR", None)
+        else:
+            os.environ["AGY_GM_RUNTIME_DIR"] = cls._saved_rt
+        cls._rt_td.cleanup()
 
     def test_short_replies_in_every_script_survive(self):
         for line in ["好的", "是", "はい。", "네", "Да.", "Да", "Ναι", "Oui", "Ok.", "ok",

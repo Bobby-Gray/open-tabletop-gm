@@ -23,22 +23,21 @@ import json
 import os
 import pathlib
 import re
-import shlex
-import shutil
 import subprocess
 import sys
 
 _DISPLAY_DIR = pathlib.Path(__file__).parent
-LOCK_FILE    = _DISPLAY_DIR / ".help-lock"
-LOG_FILE     = _DISPLAY_DIR / "text_log.json"
+if str(_DISPLAY_DIR) not in sys.path:
+    sys.path.insert(0, str(_DISPLAY_DIR))
+from runtime_paths import rt
+LOCK_FILE    = pathlib.Path(rt(".help-lock"))
 SEND_PY      = _DISPLAY_DIR / "send.py"
 
 _SCRIPTS_DIR = _DISPLAY_DIR.parent / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
-from paths import campaigns_dir as _campaigns_dir
-
-CAMPAIGNS_DIR = _campaigns_dir()
+from model_routing import text_client
+from paths import child_env, find_campaign as _find_campaign
 
 # Sections to extract from state.md.
 # Deliberately excludes "## Open Threads & Rumours" and "## Recent Events"
@@ -59,12 +58,13 @@ def release_lock() -> None:
         pass
 
 
-def get_recent_display(n: int = 10) -> str:
+def get_recent_display(campaign: str, n: int = 10) -> str:
     """Return the last n display blocks as labelled text, skipping previous tutor blocks."""
-    if not LOG_FILE.exists():
+    log = _find_campaign(campaign) / "text_log.json"
+    if not log.exists():
         return ""
     try:
-        data = json.loads(LOG_FILE.read_text(encoding="utf-8"))
+        data = json.loads(log.read_text(encoding="utf-8"))
     except Exception:
         return ""
     recent = data[-n:] if len(data) >= n else data
@@ -92,7 +92,7 @@ def get_campaign_state(campaign: str) -> str:
     Skips Open Threads and Recent Events — those go stale mid-session.
     session-log.md is the authoritative source for in-session state.
     """
-    state_path = CAMPAIGNS_DIR / campaign / "state.md"
+    state_path = _find_campaign(campaign) / "state.md"
     if not state_path.exists():
         return ""
     text = state_path.read_text(encoding="utf-8")
@@ -109,6 +109,39 @@ def get_campaign_state(campaign: str) -> str:
     return "\n\n".join(parts)
 
 
+def get_graph_context(campaign: str) -> str:
+    """Pull a focused subgraph from the campaign graph for the current scene."""
+    state_path = _find_campaign(campaign) / "state.md"
+    if not state_path.exists():
+        return ""
+    text = state_path.read_text(encoding="utf-8", errors="replace")
+    loc_match = re.search(r"^- \*\*Location:\*\*\s*(.+)$", text, re.MULTILINE)
+    sess_match = re.search(r"\*\*Session count:\*\*\s*(\d+)", text)
+    if not loc_match:
+        return ""
+    location = loc_match.group(1).strip()
+    if not location or location.startswith("<"):
+        return ""
+    cmd = [
+        sys.executable,
+        str(_SCRIPTS_DIR / "gm_graph.py"),
+        "scene-context",
+        "--campaign", campaign,
+        "--place", location,
+        "--hops", "2",
+    ]
+    if sess_match:
+        cmd += ["--at-session", sess_match.group(1)]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", text=True, timeout=5, env=child_env())
+    except Exception:
+        return ""
+    out = (result.stdout or "").strip()
+    if not out or "graph not initialized" in out:
+        return ""
+    return out
+
+
 def get_arc_context(campaign: str) -> str:
     """
     Extract the current beat's 'what_changes' from the Campaign Arc YAML block in state.md.
@@ -116,7 +149,7 @@ def get_arc_context(campaign: str) -> str:
     model to shape tone toward readiness, not prevention.
     Returns empty string if arc section is missing or unparseable.
     """
-    state_path = CAMPAIGNS_DIR / campaign / "state.md"
+    state_path = _find_campaign(campaign) / "state.md"
     if not state_path.exists():
         return ""
 
@@ -194,7 +227,7 @@ def get_session_context(campaign: str) -> str:
     This is the authoritative source for what has actually happened in the
     current session — more current than state.md during an active session.
     """
-    log_path = CAMPAIGNS_DIR / campaign / "session-log.md"
+    log_path = _find_campaign(campaign) / "session-log.md"
     if not log_path.exists():
         return ""
     text = log_path.read_text(encoding="utf-8")
@@ -213,52 +246,38 @@ def get_session_context(campaign: str) -> str:
     return "\n".join(lines)
 
 
-HINT_TIMEOUT = int(os.environ.get("OTGM_HINT_TIMEOUT", "60"))
+def _hint_timeout() -> int:
+    raw = (
+        os.environ.get("AGY_GM_HINT_TIMEOUT", "").strip()
+        or os.environ.get("OTGM_HINT_TIMEOUT", "").strip()
+        or "60"
+    )
+    try:
+        return int(raw)
+    except ValueError:
+        return 60
+
+
+HINT_TIMEOUT = _hint_timeout()
 
 
 def _resolve_hint_backend(system: str, prompt: str):
-    """
-    Resolve which code-driven LLM generates the hint, and the text to feed it.
-
-    Returns (argv, stdin_text), or (None, None) when no backend is available.
-
-    Portability contract — OTGM depends on no single model or vendor:
-      * OTGM_HINT_CMD names the command explicitly. It receives the full prompt on
-        stdin and must print the hint to stdout. Works with any model/CLI, e.g.:
-            export OTGM_HINT_CMD='llm -m mistral-large-latest'
-            export OTGM_HINT_CMD='gemini -p'
-            export OTGM_HINT_CMD='claude -p'
-        This is the authoritative escape hatch — set it and OTGM uses it verbatim.
-      * If unset, auto-detect a known CLI on PATH (claude, opencode, gemini, llm)
-        and use its non-interactive mode. Claude is supported, never required.
-      * OTGM_HINT_MODEL optionally pins a model for the auto-detected backend.
-      * If nothing is found the hint feature no-ops; play is never interrupted.
-    """
+    """Send the complete prompt to AGY or the explicitly configured client."""
     folded = f"{system}\n\n---\n\n{prompt}"
+    override = (
+        os.environ.get("AGY_GM_HINT_CMD", "").strip()
+        or os.environ.get("OTGM_HINT_CMD", "").strip()
+    )
+    model = (
+        os.environ.get("AGY_GM_LIGHT_MODEL", "").strip()
+        or os.environ.get("OTGM_HINT_MODEL", "").strip()
+    )
 
-    override = os.environ.get("OTGM_HINT_CMD", "").strip()
-    if override:
-        return shlex.split(override), folded
-
-    model = os.environ.get("OTGM_HINT_MODEL", "").strip()
-
-    # Every backend reads the prompt on stdin and prints the hint to stdout.
-    if shutil.which("claude"):
-        argv = ["claude", "-p", "--system-prompt", system]
-        if model:
-            argv += ["--model", model]
-        return argv, prompt  # claude accepts the system prompt natively
-    if shutil.which("opencode"):
-        return ["opencode", "run"] + (["--model", model] if model else []), folded
-    if shutil.which("gemini"):
-        return ["gemini"] + (["-m", model] if model else []), folded
-    if shutil.which("llm"):
-        return ["llm"] + (["-m", model] if model else []), folded
-
-    return None, None
+    client = text_client(override, model)
+    return (client, folded) if client else (None, None)
 
 
-def call_model(display: str, state: str, session: str, arc: str) -> str:
+def call_model(display: str, state: str, session: str, arc: str, graph: str = "") -> str:
     """
     Generate a GM hint via whatever code-driven LLM the operator runs.
     Model-agnostic by design (see _resolve_hint_backend for the contract).
@@ -297,6 +316,8 @@ def call_model(display: str, state: str, session: str, arc: str) -> str:
         prompt_parts.append(f"ARC CONTEXT (GM-only — shape tone only, never reveal):\n{arc}")
     if state:
         prompt_parts.append(f"CAMPAIGN STATE:\n{state}")
+    if graph:
+        prompt_parts.append(f"RELATIONSHIP GRAPH (active edges in current scene):\n{graph}")
     if session:
         prompt_parts.append(f"CURRENT SESSION (authoritative — trust over campaign state):\n{session}")
     if display:
@@ -305,33 +326,23 @@ def call_model(display: str, state: str, session: str, arc: str) -> str:
 
     prompt = "\n\n".join(prompt_parts)
 
-    argv, stdin_text = _resolve_hint_backend(system, prompt)
-    if argv is None:
+    client, stdin_text = _resolve_hint_backend(system, prompt)
+    if client is None:
+        print("GM hints need AGY or an explicit AGY_GM_HINT_CMD. Local gameplay is available.", file=sys.stderr)
         return "SKIP"
-
     try:
-        result = subprocess.run(
-            argv,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-            timeout=HINT_TIMEOUT, encoding="utf-8",
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return client.request(stdin_text, HINT_TIMEOUT)["response"].strip()
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        print(f"GM hint unavailable: {exc}", file=sys.stderr)
         return "SKIP"
 
-    if result.returncode != 0:
-        return "SKIP"
 
-    return result.stdout.strip()
-
-
-def send_tutor(text: str) -> None:
+def send_tutor(text: str, campaign: str) -> None:
     subprocess.run(
-        [sys.executable, str(SEND_PY), "--tutor"],
+        [sys.executable, "-B", str(SEND_PY), "--tutor", "--expected-campaign", campaign],
         input=text,
         text=True,
-        capture_output=True, encoding="utf-8",
+        capture_output=True, encoding="utf-8", env=child_env(),
     )
 
 
@@ -341,19 +352,20 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        display = get_recent_display(10)
+        display = get_recent_display(args.campaign)
         state   = get_campaign_state(args.campaign)
         session = get_session_context(args.campaign)
         arc     = get_arc_context(args.campaign)
+        graph   = get_graph_context(args.campaign)
 
         if not display and not state and not session:
             return
 
-        hint = call_model(display, state, session, arc)
+        hint = call_model(display, state, session, arc, graph)
         if hint.strip().upper() == "SKIP":
             return
 
-        send_tutor(hint)
+        send_tutor(hint, args.campaign)
     finally:
         release_lock()
 

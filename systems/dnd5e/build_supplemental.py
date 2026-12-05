@@ -37,14 +37,11 @@ from html.parser import HTMLParser
 
 _BASE            = pathlib.Path(__file__).parent
 SKILLS_DIR       = str(_BASE.parent.parent)
-CAMPAIGNS_DIR    = str(pathlib.Path(
-    __import__("os").environ.get(
-        "OPENTTG_CAMPAIGNS_DIR",
-        str(pathlib.Path.home() / ".local" / "share" / "open-tabletop-gm" / "campaigns")
-    )
-))
-DATA_FILE        = str(_BASE / "data" / "dnd5e_srd.json")
-SUPPLEMENTAL_FILE = str(_BASE / "data" / "dnd5e_supplemental.json")
+_SCRIPTS_DIR     = _BASE.parent.parent / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+from paths import find_campaign
+from srd_cache import atomic_json, dataset_path, edition
 
 WIKIDOT_BASE = "https://dnd5e.wikidot.com"
 FETCH_DELAY  = 0.8   # polite delay between requests
@@ -129,17 +126,19 @@ def _slug(name: str) -> str:
 
 # ─── Supplemental file I/O ────────────────────────────────────────────────────
 
-def _load_supplemental() -> dict:
-    if os.path.exists(SUPPLEMENTAL_FILE):
-        with open(SUPPLEMENTAL_FILE, encoding="utf-8") as f:
+def _load_supplemental(ruleset) -> dict:
+    path = dataset_path(ruleset, supplemental=True)
+    if path.is_file():
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     return {"_meta": {"description": "Supplemental entries for non-SRD content", "sources": []}, "spells": [], "features": []}
 
 
-def _save_supplemental(data: dict) -> None:
-    with open(SUPPLEMENTAL_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    print(f"Saved → {SUPPLEMENTAL_FILE}")
+def _save_supplemental(data: dict, ruleset: str) -> None:
+    path = dataset_path(ruleset, supplemental=True, for_write=True)
+    data.setdefault("_meta", {})["ruleset"] = ruleset
+    atomic_json(path, data)
+    print(f"Saved → {path}")
 
 
 def _norm(s: str) -> str:
@@ -157,10 +156,11 @@ def _in_supplemental(supp: dict, name: str) -> bool:
 
 # ─── SRD index ────────────────────────────────────────────────────────────────
 
-def _load_srd_names() -> set[str]:
-    if not os.path.exists(DATA_FILE):
+def _load_srd_names(ruleset) -> set[str]:
+    path = dataset_path(ruleset)
+    if not path.is_file():
         return set()
-    with open(DATA_FILE, encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     names: set[str] = set()
     for cat, records in raw.items():
@@ -281,7 +281,8 @@ def _build_entry(name: str, category: str) -> dict | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build/update dnd5e_supplemental.json")
-    parser.add_argument("--campaign", metavar="NAME",
+    parser.add_argument("--ruleset", choices=("2014", "2024"))
+    parser.add_argument("-c", "--campaign", metavar="NAME",
         help="Scan all characters in a campaign directory")
     parser.add_argument("--character", metavar="PATH",
         help="Scan a specific character .md file")
@@ -294,10 +295,14 @@ def main() -> None:
         help="Show what would be fetched without writing")
     args = parser.parse_args()
 
-    supp = _load_supplemental()
+    try:
+        ruleset = edition(args.campaign, args.ruleset)
+    except ValueError as e:
+        parser.error(str(e))
+    supp = _load_supplemental(ruleset)
 
     if args.list:
-        print(f"Supplemental entries in {SUPPLEMENTAL_FILE}:")
+        print(f"Supplemental entries in {dataset_path(ruleset, supplemental=True)}:")
         for cat in ("spells", "features", "equipment", "magic_items", "conditions", "monsters"):
             records = supp.get(cat, [])
             if records:
@@ -307,7 +312,7 @@ def main() -> None:
                     print(f"    - {r['name']}  [{src}]")
         return
 
-    srd_names = _load_srd_names()
+    srd_names = _load_srd_names(ruleset)
     to_fetch: list[tuple[str, str]] = []   # (name, category)
 
     # Collect from --add flags
@@ -327,7 +332,7 @@ def main() -> None:
 
     # Collect from --campaign
     if args.campaign:
-        camp_dir = os.path.join(CAMPAIGNS_DIR, args.campaign, "characters")
+        camp_dir = find_campaign(args.campaign) / "characters"
         if not os.path.isdir(camp_dir):
             print(f"Campaign characters directory not found: {camp_dir}", file=sys.stderr)
             sys.exit(1)
@@ -371,7 +376,7 @@ def main() -> None:
         time.sleep(FETCH_DELAY)
 
     if added:
-        _save_supplemental(supp)
+        _save_supplemental(supp, ruleset)
         print(f"\nAdded {added} entries to supplemental.")
     else:
         print("\nNo new entries added.")

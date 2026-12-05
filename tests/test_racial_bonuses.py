@@ -46,7 +46,7 @@ _spec = importlib.util.spec_from_file_location(
 character = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(character)
 
-DATASET = ROOT / "systems/dnd5e/data" / "dnd5e_srd.json"
+DATASET = character.dataset_path("2014")
 
 #: A level-1 array with no racial bonus in it, used everywhere below so the
 #: only variable is the race.

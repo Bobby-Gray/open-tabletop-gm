@@ -23,11 +23,26 @@
        "auto"  → defer to prefers-color-scheme (no data-theme attribute set)
      Persisted to localStorage["dnd-theme"]; matches the picker logic below. -->
 <script>
+  window._SKINS = [
+    { id: 'vellum',    label: 'Vellum'    },
+    { id: 'editorial', label: 'Editorial' },
+  ];
+
   (function () {
     try {
       var v = window.localStorage.getItem('gm-theme');
       if (v === 'dark' || v === 'light') {
         document.documentElement.setAttribute('data-theme', v);
+      }
+      var skId = window.localStorage.getItem('gm-skin') || window.localStorage.getItem('dnd-skin');
+      var sk = null;
+      for (var i = 0; i < window._SKINS.length; i++) {
+        if (window._SKINS[i].id === skId) { sk = window._SKINS[i]; break; }
+      }
+      if (sk) {
+        var base = sk.base || sk.id;
+        if (base !== 'vellum') document.documentElement.setAttribute('data-skin', base);
+        if (sk.variant) document.documentElement.setAttribute('data-variant', sk.variant);
       }
       // 'auto' or missing → leave the attribute off; CSS @media handles it.
       // Reading text size — a font-size multiplier (not page zoom). Applied
@@ -40,10 +55,11 @@
   })();
 </script>
 
-<title>DnD — Dungeon Master</title>
+<title>Tabletop GM — Display</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&family=IM+Fell+English:ital@0;1&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&display=swap" rel="stylesheet">
 <link rel="icon" type="image/x-icon"  href="/favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32"  href="/icons/app_icon_32.png">
 <link rel="apple-touch-icon" sizes="180x180"      href="/icons/app_icon_180.png">
@@ -1469,6 +1485,22 @@
   .theme-label.on {
     color: rgba(245,220,130,1);
     border-color: rgba(220,185,100,0.6);
+  }
+  .theme-select {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    padding-right: 16px;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'><path d='M0 0l5 6 5-6z' fill='currentColor'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 4px center;
+    background-size: 7px 5px;
+  }
+  .theme-select::-ms-expand { display: none; }
+  .theme-select option {
+    background: rgba(20, 14, 8, 0.95);
+    color: rgba(220, 185, 100, 0.92);
+    font-family: 'Cinzel', serif;
   }
 
   /* ── TTS per-block bar ──
@@ -3033,6 +3065,457 @@
     }
     :root:not([data-theme]) #dice-pending-badge .dpb-label { color: rgba(110, 75, 20, 0.85); }
   }
+
+  /* ════════════════════════════════════════════════════════════════════
+     EDITORIAL SKIN  ·  data-skin="editorial"  (Colossal-inspired redesign)
+     ════════════════════════════════════════════════════════════════════ */
+  :root[data-skin="editorial"]{
+    --e-canvas:#16130E; --e-ink:#E3DCCB; --e-mut:rgba(237,230,214,.55);
+    --e-accent:#FF7A2D; --e-accent-ink:#FF9A55; --e-dice-text:#16130E;
+    --e-block:#221C16; --e-on-block:#EDE6D6; --e-hair:rgba(237,230,214,.16); --e-track:rgba(237,230,214,.14);
+    --e-strong:#221C16; --e-on-strong:#EDE6D6; --e-hair-strong:rgba(237,230,214,.16); --e-track-strong:rgba(237,230,214,.14);
+    --ed-drawer-w: min(400px, 92vw);
+  }
+  :root[data-skin="editorial"][data-theme="light"]{
+    --e-canvas:#F3EFE4; --e-ink:#14110C; --e-mut:rgba(20,17,12,.6);
+    --e-accent:#E5481E; --e-accent-ink:#C23A14; --e-dice-text:#F3EFE4;
+    --e-block:#FBF8F0; --e-on-block:#14110C; --e-hair:rgba(20,17,12,.16); --e-track:rgba(20,17,12,.14);
+    --e-strong:#14110C; --e-on-strong:#F3EFE4; --e-hair-strong:rgba(243,239,228,.22); --e-track-strong:rgba(243,239,228,.22);
+  }
+  @media (prefers-color-scheme: light){
+    :root[data-skin="editorial"]:not([data-theme]){
+      --e-canvas:#F3EFE4; --e-ink:#14110C; --e-mut:rgba(20,17,12,.6);
+      --e-accent:#E5481E; --e-accent-ink:#C23A14; --e-dice-text:#F3EFE4;
+      --e-block:#FBF8F0; --e-on-block:#14110C; --e-hair:rgba(20,17,12,.16); --e-track:rgba(20,17,12,.14);
+      --e-strong:#14110C; --e-on-strong:#F3EFE4; --e-hair-strong:rgba(243,239,228,.22); --e-track-strong:rgba(243,239,228,.22);
+    }
+  }
+
+  :root[data-skin="editorial"] body{ background:var(--e-canvas); color:var(--e-ink); font-family:'Newsreader',Georgia,serif; }
+  :root[data-skin="editorial"] .bg-layer,
+  :root[data-skin="editorial"] #vignette,
+  :root[data-skin="editorial"] #frame,
+  :root[data-skin="editorial"] #sky,
+  :root[data-skin="editorial"] #particles{ display:none !important; }
+
+  :root[data-skin="editorial"] #scene-indicator{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:12px; letter-spacing:.34em; color:var(--e-accent); }
+
+  :root[data-skin="editorial"] body:not(.input-only) #text-scroll{ padding:84px 132px 88px 252px; }
+  :root[data-skin="editorial"] body:not(.input-only) #text-scroll.sidebar-hidden{ padding-left:80px; }
+  :root[data-skin="editorial"] #text-content{
+    max-width:1180px; margin:0 auto 0 0;
+    background:none !important; border:0 !important; border-radius:0 !important; box-shadow:none !important; padding:0 !important; }
+  :root[data-skin="editorial"] .dm-block p{
+    color:var(--e-ink); text-shadow:none; font-family:'Newsreader',serif; font-size:1.02em; line-height:1.6; }
+  :root[data-skin="editorial"] .dm-block p em{ color:var(--e-accent-ink); font-style:italic; }
+
+  :root[data-skin="editorial"] .npc-block{ border-left:4px solid var(--e-accent); padding-left:1.1em; }
+  :root[data-skin="editorial"] .npc-name{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:12px; letter-spacing:.18em; color:var(--e-accent); }
+  :root[data-skin="editorial"] .npc-block p,
+  :root[data-skin="editorial"] .npc-block p em{
+    color:var(--e-ink); font-family:'Newsreader',serif; font-style:italic; font-weight:500;
+    font-size:1.2em; line-height:1.42; text-shadow:none; }
+
+  :root[data-skin="editorial"] .player-block{ border-left:4px solid color-mix(in srgb, var(--e-accent) 45%, transparent); padding-left:1.1em; }
+  :root[data-skin="editorial"] .player-name{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:11px; letter-spacing:.16em; color:var(--e-mut); }
+  :root[data-skin="editorial"] .player-block p{ color:var(--e-ink); opacity:.85; font-family:'Newsreader',serif; text-shadow:none; }
+
+  :root[data-skin="editorial"] .action-tag{ font-family:'Syne',sans-serif; font-weight:700; color:var(--e-mut); }
+  :root[data-skin="editorial"] .action-block p{ color:var(--e-ink); opacity:.6; text-shadow:none; }
+
+  :root[data-skin="editorial"] .dice-result{
+    font-family:'Syne',sans-serif; font-weight:600; line-height:2.05; letter-spacing:.05em; font-size:13px;
+    color:var(--e-dice-text); background:var(--e-accent); border:0; border-radius:0; text-shadow:none; padding:1.05em 1.4em; }
+
+  :root[data-skin="editorial"] #world-clock,
+  :root[data-skin="editorial"] #wc-date,
+  :root[data-skin="editorial"] #wc-sub{ font-family:'Syne',sans-serif; color:var(--e-ink); }
+  :root[data-skin="editorial"] #ruleset-badge{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+
+  :root[data-skin="editorial"] #sidebar{ background:var(--e-strong); color:var(--e-on-strong); border-right:1px solid var(--e-hair-strong); }
+  :root[data-skin="editorial"] body:not(.input-only) #sidebar{
+    top:0; bottom:0; height:100vh; padding-top:108px; padding-bottom:30px; }
+  :root[data-skin="editorial"] body:not(.input-only) #corner-logo{
+    top:26px; left:30px; width:60px; height:60px; opacity:.95; z-index:33; }
+  :root[data-skin="editorial"] .sb-player{ border-bottom:1px solid var(--e-hair-strong); }
+  :root[data-skin="editorial"] .sb-name{ font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.06em; color:var(--e-on-strong); }
+  :root[data-skin="editorial"] .sb-identity{ color:var(--e-on-strong); opacity:.55; }
+  :root[data-skin="editorial"] .sb-label{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+  :root[data-skin="editorial"] .sb-hp-nums{ font-family:'Syne',sans-serif; color:var(--e-on-strong); }
+  :root[data-skin="editorial"] .sb-bar-track{ background:var(--e-track-strong); border:0; }
+  :root[data-skin="editorial"] .sb-bar-fill{ background:var(--e-accent); }
+  :root[data-skin="editorial"] #sidebar-toggle{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+  :root[data-skin="editorial"] .sb-milestone-label{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+  :root[data-skin="editorial"] .sb-milestone-count{ font-family:'Syne',sans-serif; color:var(--e-on-strong); border-color:var(--e-hair-strong); }
+
+  :root[data-skin="editorial"] #input-panel{
+    background:var(--e-strong); color:var(--e-on-strong);
+    border:1px solid var(--e-hair-strong); border-radius:3px;
+    box-shadow:0 -2px 40px rgba(0,0,0,.28); }
+  :root[data-skin="editorial"] #input-panel:focus-within{ border-color:var(--e-accent); }
+  :root[data-skin="editorial"] #input-panel-label{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:9px; letter-spacing:.28em; color:var(--e-accent); }
+  :root[data-skin="editorial"] #input-badge{
+    font-family:'Syne',sans-serif; font-weight:700; color:var(--e-dice-text);
+    background:var(--e-accent); border:0; }
+  :root[data-skin="editorial"] #input-toggle-arrow{ color:var(--e-on-strong); opacity:.5; }
+
+  :root[data-skin="editorial"] .char-tab{
+    font-family:'Syne',sans-serif; font-weight:700; font-size:11px; letter-spacing:.1em;
+    color:var(--e-on-strong); opacity:.62; background:transparent;
+    border:1px solid var(--e-hair-strong); border-radius:3px; padding:10px 16px; }
+  :root[data-skin="editorial"] .char-tab:hover{ opacity:1; border-color:var(--e-accent); color:var(--e-on-strong); }
+  :root[data-skin="editorial"] .char-tab.active{
+    opacity:1; color:var(--e-dice-text); background:var(--e-accent); border-color:var(--e-accent); }
+
+  :root[data-skin="editorial"] #player-input-text{
+    background:color-mix(in srgb, var(--e-strong), #000 22%); color:var(--e-on-strong);
+    border:1px solid var(--e-hair-strong); border-radius:2px;
+    font-family:'Newsreader',serif; font-size:14px; }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel #player-input-text{
+    min-height:240px; padding:18px; font-size:16px; line-height:1.5; }
+  :root[data-skin="editorial"] body.input-only #player-input-text{ padding:16px !important; box-sizing:border-box; }
+  :root[data-skin="editorial"] #player-input-text:focus{ border-color:var(--e-accent); }
+  :root[data-skin="editorial"] #player-input-text::placeholder{ color:var(--e-on-strong); opacity:.4; }
+
+  :root[data-skin="editorial"] #stage-btn{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:13px; letter-spacing:.14em;
+    color:var(--e-dice-text); background:var(--e-accent);
+    border:1px solid var(--e-accent); border-radius:3px; padding:13px 32px; }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel #stage-btn{ font-size:15px; padding:16px 40px; }
+  :root[data-skin="editorial"] #stage-btn:hover{ background:var(--e-accent-ink); border-color:var(--e-accent-ink); color:var(--e-dice-text); }
+  :root[data-skin="editorial"] #skip-turn-btn{
+    font-family:'Syne',sans-serif; font-weight:700; font-size:9px; letter-spacing:.12em;
+    color:var(--e-on-strong); opacity:.7; background:transparent;
+    border:1px dashed var(--e-hair-strong); border-radius:2px; }
+  :root[data-skin="editorial"] #skip-turn-btn:hover{ opacity:1; border-color:var(--e-accent); color:var(--e-accent); }
+
+  :root[data-skin="editorial"] .staged-entry{
+    background:color-mix(in srgb, var(--e-strong), #000 14%);
+    border-left:3px solid var(--e-accent); border-radius:0 2px 2px 0; }
+  :root[data-skin="editorial"] .staged-entry.is-ready{ border-left-color:var(--e-accent-ink); }
+  :root[data-skin="editorial"] .staged-char{ font-family:'Syne',sans-serif; font-weight:700; color:var(--e-accent); }
+  :root[data-skin="editorial"] .staged-text{ font-family:'Newsreader',serif; color:var(--e-on-strong); opacity:.85; }
+  :root[data-skin="editorial"] .ready-btn{
+    font-family:'Syne',sans-serif; font-weight:700; color:var(--e-on-strong); opacity:.7;
+    background:transparent; border:1px solid var(--e-hair-strong); border-radius:2px; }
+  :root[data-skin="editorial"] .ready-btn:hover{ opacity:1; border-color:var(--e-accent); }
+
+  :root[data-skin="editorial"] body.input-only #dice-pad{
+    border-top:1px solid var(--e-hair-strong); background:color-mix(in srgb, var(--e-strong), #000 10%); }
+  :root[data-skin="editorial"] #dice-pad .dp-die,
+  :root[data-skin="editorial"] #dice-pad .dp-adv,
+  :root[data-skin="editorial"] #dice-pad .dp-mod{
+    background:color-mix(in srgb, var(--e-strong), #000 22%); color:var(--e-on-strong);
+    border:1px solid var(--e-hair-strong); border-radius:3px;
+    font-family:'Syne',sans-serif; font-weight:700; }
+  :root[data-skin="editorial"] #dice-pad .dp-die.active,
+  :root[data-skin="editorial"] #dice-pad .dp-adv.active{
+    background:var(--e-accent); border-color:var(--e-accent); color:var(--e-dice-text); }
+  :root[data-skin="editorial"] #dice-pad #dp-mod-val{ font-family:'Syne',sans-serif; color:var(--e-on-strong); }
+  :root[data-skin="editorial"] #dp-hint{ font-family:'Syne',sans-serif; color:var(--e-on-strong); opacity:.6; letter-spacing:.08em; }
+  :root[data-skin="editorial"] #dice-pad #dp-label,
+  :root[data-skin="editorial"] #dice-pad #dp-name{
+    background:color-mix(in srgb, var(--e-strong), #000 22%); color:var(--e-on-strong);
+    border:1px solid var(--e-hair-strong); border-radius:2px; font-family:'Newsreader',serif; }
+  :root[data-skin="editorial"] #dice-pad #dp-label::placeholder{ color:var(--e-on-strong); opacity:.4; }
+  :root[data-skin="editorial"] #dice-pad #dp-roll{
+    background:var(--e-accent); color:var(--e-dice-text);
+    border:1px solid var(--e-accent); border-radius:3px;
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.1em; }
+  :root[data-skin="editorial"] #dp-reel-wrap{
+    background:var(--e-strong); border:1px solid var(--e-hair-strong); border-radius:4px; box-shadow:none; }
+  :root[data-skin="editorial"] #dp-reel{ font-family:'Syne',sans-serif; font-weight:800; color:var(--e-accent); text-shadow:none; }
+  :root[data-skin="editorial"] #dp-result-line{ font-family:'Syne',sans-serif; color:var(--e-on-strong); opacity:.75; }
+  :root[data-skin="editorial"] #dp-result-line .total{ color:var(--e-accent); opacity:1; }
+
+  :root[data-skin="editorial"] body.input-only #dp-tabs{
+    background:var(--e-strong); border-bottom:1px solid var(--e-hair-strong); }
+  :root[data-skin="editorial"] body.input-only .dp-tab{
+    color:var(--e-on-strong); opacity:.6;
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.14em;
+    border-bottom:2px solid transparent; }
+  :root[data-skin="editorial"] body.input-only .dp-tab.active{
+    color:var(--e-accent); opacity:1; background:transparent; border-bottom-color:var(--e-accent); }
+  :root[data-skin="editorial"] body.input-only .dp-tab:active{ background:color-mix(in srgb, var(--e-strong), #000 14%); }
+
+  #ed-rail{ display:contents; }
+  #ed-scrim{ display:none; }
+  .ed-launch{ display:none; }
+
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail{
+    display:flex; flex-direction:column; gap:10px;
+    position:fixed; top:auto; bottom:28px; right:0; transform:none;
+    z-index:36; padding:8px;
+    transition:right .32s cubic-bezier(.4,0,.1,1); }
+  :root[data-skin="editorial"] body:not(.input-only).ed-drawer-open #ed-rail{ right:var(--ed-drawer-w); }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail .ed-launch,
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #dm-help-btn,
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #phone-mode-btn{
+    position:static !important; inset:auto !important; opacity:1 !important;
+    display:flex !important; flex-direction:column; align-items:center; justify-content:center; gap:4px;
+    width:76px; min-height:64px; box-sizing:border-box; padding:9px 6px;
+    background:var(--e-strong); color:var(--e-on-strong);
+    border:1px solid var(--e-hair-strong); border-radius:5px;
+    font-family:'Syne',sans-serif; font-weight:700; font-size:9px; letter-spacing:.1em; text-transform:uppercase;
+    line-height:1.2; text-align:center; cursor:pointer; box-shadow:none;
+    transition:background .15s, color .15s, border-color .15s; }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail .ed-launch:hover,
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #dm-help-btn:hover{
+    border-color:var(--e-accent); color:var(--e-accent); background:var(--e-strong); }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail .ed-launch.active{
+    background:var(--e-accent); color:var(--e-dice-text); border-color:var(--e-accent); }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail .ed-ic{ font-size:19px; line-height:1; }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #phone-mode-btn{
+    background:var(--e-accent); color:var(--e-dice-text); border-color:var(--e-accent); min-height:78px; gap:6px; }
+  #phone-mode-btn .ed-ic svg{ width:15px; height:15px; vertical-align:middle; display:inline-block; }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #phone-mode-btn .ed-ic{ font-size:0; line-height:0; }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #phone-mode-btn .ed-ic svg{ width:28px; height:28px; }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-rail #phone-mode-btn:hover{
+    background:var(--e-accent-ink); color:var(--e-dice-text); border-color:var(--e-accent-ink); }
+
+  :root[data-skin="editorial"] body:not(.input-only) #ed-scrim{ position:fixed; inset:0; z-index:29; background:rgba(0,0,0,.2); display:none; }
+  :root[data-skin="editorial"] body:not(.input-only) #ed-scrim.on{ display:block; }
+
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel{
+    top:0; bottom:0; left:auto; right:0; transform:translateX(102%);
+    width:var(--ed-drawer-w); height:100vh; max-height:100vh;
+    border:0; border-left:1px solid var(--e-hair-strong); border-radius:0;
+    display:flex; flex-direction:column; z-index:32; backdrop-filter:none;
+    box-shadow:-2px 0 50px rgba(0,0,0,.4);
+    transition:transform .32s cubic-bezier(.4,0,.1,1); }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel.ed-open{ transform:translateX(0); }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel #input-body{
+    display:flex !important; flex:1 1 auto; overflow-y:auto; padding:14px 18px 20px; }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel #input-panel-header{
+    padding:18px 18px 13px; border-bottom:1px solid var(--e-hair-strong); cursor:default; }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel #input-panel-label{ font-size:11px; letter-spacing:.28em; }
+  :root[data-skin="editorial"] body:not(.input-only) #input-panel #input-toggle-arrow{ display:none; }
+
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls{
+    top:0; bottom:0; right:0; left:auto; transform:translateX(102%);
+    width:var(--ed-drawer-w); height:100vh; z-index:32;
+    display:flex; flex-direction:column; gap:0; padding:0;
+    background:var(--e-strong); color:var(--e-on-strong);
+    border-left:1px solid var(--e-hair-strong); box-shadow:-2px 0 50px rgba(0,0,0,.4);
+    transition:transform .32s cubic-bezier(.4,0,.1,1); }
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls.ed-open{ transform:translateX(0); }
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls::before{
+    content:"Settings"; display:block; padding:18px 18px 13px;
+    font-family:'Syne',sans-serif; font-weight:800; font-size:11px; letter-spacing:.28em; color:var(--e-accent);
+    border-bottom:1px solid var(--e-hair-strong); }
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls .audio-row{
+    display:flex; align-items:center; justify-content:space-between; gap:16px;
+    padding:16px 18px; border-bottom:1px solid var(--e-hair-strong); cursor:pointer; }
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls .audio-label{
+    font-family:'Syne',sans-serif; font-weight:700; font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--e-on-strong); opacity:.75; }
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls .theme-label,
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls .speed-label,
+  :root[data-skin="editorial"] body:not(.input-only) #audio-controls .narrate-label{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:11px; letter-spacing:.06em; color:var(--e-accent); text-transform:uppercase; }
+
+  #dice-drawer{ display:none; }
+  body:not(.input-only) #dice-drawer{
+    display:flex; position:fixed; top:0; bottom:0; right:0; left:auto; transform:translateX(102%);
+    width:var(--ed-drawer-w,min(400px,92vw)); height:100vh; z-index:32; flex-direction:column;
+    background:var(--e-strong,#2d241a); color:var(--e-on-strong,#ffebcb);
+    border-left:1px solid var(--e-hair-strong,#8b7453); box-shadow:-2px 0 50px rgba(0,0,0,.4);
+    transition:transform .32s cubic-bezier(.4,0,.1,1); }
+  body:not(.input-only) #dice-drawer.ed-open{ transform:translateX(0); }
+  body:not(.input-only) #dice-drawer::before{
+    content:"Dice"; display:block; padding:18px 18px 13px;
+    font-family:'Syne',sans-serif; font-weight:800; font-size:11px; letter-spacing:.28em;
+    text-transform:uppercase; color:var(--e-accent,#dfc38d); border-bottom:1px solid var(--e-hair-strong,#8b7453); }
+  body:not(.input-only) #dice-drawer #dice-pad{
+    display:flex !important; flex-direction:column; gap:12px; padding:18px 18px 22px;
+    border-top:0; background:transparent; flex:1 1 auto; overflow-y:auto; }
+
+  body:not(.input-only):has(#dice-drawer.ed-open) #ed-scrim.on{
+    display:block; position:fixed; inset:0; z-index:29; background:rgba(0,0,0,.2); }
+  #close-dice-drawer{ position:absolute; right:12px; top:10px; padding:5px 10px; cursor:pointer; }
+
+  :root[data-skin="editorial"] body:not(.input-only) #phone-mode-menu{
+    top:auto; bottom:24px; right:100px; left:auto;
+    background:var(--e-strong); border:1px solid var(--e-hair-strong); border-radius:6px; box-shadow:-2px 0 40px rgba(0,0,0,.45); }
+  :root[data-skin="editorial"] body:not(.input-only) #phone-mode-menu .pm-header{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+  :root[data-skin="editorial"] body:not(.input-only) #phone-mode-menu .pm-opt{ font-family:'Newsreader',serif; color:var(--e-on-strong); }
+  :root[data-skin="editorial"] body:not(.input-only) #phone-mode-menu .pm-opt:hover{ background:color-mix(in srgb,var(--e-strong),#000 18%); color:var(--e-accent); }
+
+  :root[data-skin="editorial"] body.input-only #full-mode-btn{
+    background:var(--e-strong); color:var(--e-on-strong);
+    border:1px solid var(--e-hair-strong); border-left:3px solid var(--e-accent); border-radius:7px;
+    font-family:'Syne',sans-serif; font-weight:700; font-size:10px; letter-spacing:.14em; text-transform:uppercase;
+    opacity:1; padding:11px 16px; min-height:40px; }
+
+  :root[data-skin="editorial"] #sheet-modal{ background:rgba(0,0,0,.55); }
+  :root[data-skin="editorial"] #sheet-panel{
+    background:var(--e-canvas); color:var(--e-ink);
+    border:1px solid var(--e-hair-strong); border-radius:4px;
+    box-shadow:0 30px 90px rgba(0,0,0,.5); }
+  :root[data-skin="editorial"] #sheet-panel .sm-name{
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.16em; color:var(--e-accent); }
+  :root[data-skin="editorial"] #sheet-panel .sm-stat-label,
+  :root[data-skin="editorial"] #sheet-panel .sm-label{ font-family:'Syne',sans-serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-stat-val,
+  :root[data-skin="editorial"] #sheet-panel .sm-value{ font-family:'Syne',sans-serif; font-weight:700; color:var(--e-ink); }
+  :root[data-skin="editorial"] #sheet-panel,
+  :root[data-skin="editorial"] #sheet-panel p,
+  :root[data-skin="editorial"] #sheet-panel li,
+  :root[data-skin="editorial"] #sheet-panel td,
+  :root[data-skin="editorial"] #sheet-panel th{ font-family:'Newsreader',serif; color:var(--e-ink); }
+  :root[data-skin="editorial"] #sheet-panel strong{ color:var(--e-accent-ink); }
+  :root[data-skin="editorial"] #sheet-close{ color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-close:hover{ color:var(--e-accent); }
+  :root[data-skin="editorial"] #sheet-panel .sm-identity,
+  :root[data-skin="editorial"] #sheet-panel .sm-xp{ font-family:'Syne',sans-serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-section-title{
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.22em; color:var(--e-accent); }
+  :root[data-skin="editorial"] #sheet-panel .sm-divider{ background:color-mix(in srgb, var(--e-ink), transparent 84%); }
+  :root[data-skin="editorial"] #sheet-panel .sm-ab-name{ font-family:'Syne',sans-serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-ab-score{ font-family:'Syne',sans-serif; font-weight:700; color:var(--e-ink); }
+  :root[data-skin="editorial"] #sheet-panel .sm-ab-mod{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+  :root[data-skin="editorial"] #sheet-panel .sm-attacks-table th{
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.06em; color:var(--e-ink);
+    border-bottom-color:color-mix(in srgb, var(--e-ink), transparent 78%); }
+  :root[data-skin="editorial"] #sheet-panel .sm-attacks-table td{
+    font-family:'Newsreader',serif; color:var(--e-ink); border-bottom-color:color-mix(in srgb, var(--e-ink), transparent 88%); }
+  :root[data-skin="editorial"] #sheet-panel .sm-attacks-table td.atk-name{ color:var(--e-ink); }
+  :root[data-skin="editorial"] #sheet-panel .sm-attacks-table td.atk-notes{ color:var(--e-mut); font-style:italic; }
+  :root[data-skin="editorial"] #sheet-panel .sm-feature-name{ font-family:'Syne',sans-serif; font-weight:700; color:var(--e-ink); }
+  :root[data-skin="editorial"] #sheet-panel .sm-feature-name[data-srd-name]{ color:var(--e-accent); cursor:pointer; }
+  :root[data-skin="editorial"] #sheet-panel .sm-feature-name[data-srd-name]:hover{ color:var(--e-accent-ink); }
+  :root[data-skin="editorial"] #sheet-panel .sm-feature-text{ font-family:'Newsreader',serif; color:var(--e-ink); opacity:.82; }
+  :root[data-skin="editorial"] #sheet-panel .sm-sub-label{ font-family:'Syne',sans-serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-spell-meta{ font-family:'Newsreader',serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-spell-tag{
+    font-family:'Newsreader',serif; color:var(--e-ink);
+    background:transparent; border:1px solid color-mix(in srgb, var(--e-ink), transparent 78%); border-radius:3px; }
+  :root[data-skin="editorial"] #sheet-panel .sm-spell-tag:hover{ border-color:var(--e-accent); color:var(--e-accent); }
+  :root[data-skin="editorial"] #sheet-panel .sm-rel-name{ font-family:'Syne',sans-serif; color:var(--e-accent); }
+  :root[data-skin="editorial"] #sheet-panel .sm-rel-role{ color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-rel-note{ color:var(--e-ink); opacity:.78; }
+  :root[data-skin="editorial"] #sheet-panel .sm-no-data{ font-family:'Newsreader',serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #sheet-panel .sm-header-icon{ filter:none; opacity:.85; }
+
+  :root[data-skin="editorial"] #srd-modal{ background:rgba(0,0,0,.55); }
+  :root[data-skin="editorial"] #srd-panel{
+    background:var(--e-canvas); color:var(--e-ink);
+    border:1px solid var(--e-hair-strong); border-radius:4px;
+    box-shadow:0 30px 90px rgba(0,0,0,.5); }
+  :root[data-skin="editorial"] #srd-category-badge{
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.28em; color:var(--e-accent); }
+  :root[data-skin="editorial"] #srd-body{ font-family:'Newsreader',serif; color:var(--e-ink); }
+  :root[data-skin="editorial"] #srd-body .srd-title{
+    font-family:'Syne',sans-serif; font-weight:800; letter-spacing:.06em; color:var(--e-ink); }
+  :root[data-skin="editorial"] #srd-body .srd-meta{ font-family:'Newsreader',serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #srd-body strong{ color:var(--e-accent-ink); }
+  :root[data-skin="editorial"] #srd-loading{ font-family:'Syne',sans-serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #srd-not-found{ font-family:'Newsreader',serif; color:var(--e-mut); }
+  :root[data-skin="editorial"] #srd-close{ color:var(--e-mut); }
+  :root[data-skin="editorial"] #srd-close:hover{ color:var(--e-accent); }
+
+  :root[data-skin="editorial"] body:not(.input-only) #sb-factions,
+  :root[data-skin="editorial"] body:not(.input-only) #sb-quests{
+    border-top:1px solid var(--e-hair-strong); margin-top:16px; padding-top:14px; }
+  :root[data-skin="editorial"] body:not(.input-only) .sb-factions-header,
+  :root[data-skin="editorial"] body:not(.input-only) .sb-quests-header{
+    font-family:'Syne',sans-serif; font-weight:800; font-size:9px; letter-spacing:.24em; text-transform:uppercase;
+    color:var(--e-accent); opacity:1; margin-bottom:9px; }
+  :root[data-skin="editorial"] body:not(.input-only) .sb-faction-item,
+  :root[data-skin="editorial"] body:not(.input-only) .sb-quest-item{ padding:4px 0; }
+  :root[data-skin="editorial"] body:not(.input-only) .sb-faction-name,
+  :root[data-skin="editorial"] body:not(.input-only) .sb-quest-name{
+    font-family:'Newsreader',serif; font-size:13px; color:var(--e-on-strong); opacity:.82; }
+  :root[data-skin="editorial"] body:not(.input-only) .sb-faction-standing,
+  :root[data-skin="editorial"] body:not(.input-only) .sb-quest-status{
+    font-family:'Syne',sans-serif; font-weight:700; font-size:8.5px; letter-spacing:.1em; }
+
+  #phone-settings{ display:none; }
+  body.input-only #phone-settings{
+    display:block; position:fixed; z-index:60;
+    top:calc(env(safe-area-inset-top) + 8px); right:calc(env(safe-area-inset-right) + 10px); }
+  #ph-set-toggle{
+    width:42px; height:42px; border-radius:9px; background:rgba(0,0,0,.5); color:#ECE4D2;
+    border:1px solid rgba(255,255,255,.2); font-size:18px; line-height:1; cursor:pointer;
+    -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  #ph-set-menu{
+    display:none; position:absolute; top:50px; right:0; min-width:190px;
+    background:rgba(14,12,10,.98); border:1px solid rgba(255,255,255,.16); border-radius:11px;
+    overflow:hidden; box-shadow:0 14px 44px rgba(0,0,0,.6); }
+  #ph-set-menu.open{ display:block; }
+  .ph-set-opt{
+    display:flex; align-items:center; justify-content:space-between; gap:18px; width:100%;
+    background:none; border:0; border-bottom:1px solid rgba(255,255,255,.08);
+    color:#CFC7B5; font-family:'Syne',sans-serif; font-weight:700; font-size:11px; letter-spacing:.12em; text-transform:uppercase;
+    padding:15px 16px; cursor:pointer; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  .ph-set-opt:last-child{ border-bottom:0; }
+  .ph-set-opt strong{ color:#FF7A2D; font-weight:800; font-size:12px; }
+  .ph-set-opt:active{ background:rgba(255,255,255,.06); }
+  .ph-set-row{ cursor:default; }
+  .ph-set-select{
+    -webkit-appearance:none; -moz-appearance:none; appearance:none;
+    background:transparent; border:0;
+    color:#FF7A2D; font-family:'Syne',sans-serif; font-weight:800; font-size:12px;
+    letter-spacing:.06em; text-transform:uppercase;
+    padding:2px 14px 2px 4px;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'><path d='M0 0l5 6 5-6z' fill='currentColor'/></svg>");
+    background-repeat:no-repeat; background-position:right 0 center; background-size:7px 5px;
+  }
+  .ph-set-select::-ms-expand{ display:none; }
+  .ph-set-select option{ background:rgba(20,18,18,.98); color:#CFC7B5; font-family:'Syne',sans-serif; }
+
+  #char-select{ display:none; }
+  body.input-only #char-select:not([hidden]){
+    display:flex; position:fixed; inset:0; z-index:70;
+    align-items:center; justify-content:center; padding:24px;
+    background:var(--e-canvas, #14110C); }
+  #cs-card{ width:100%; max-width:440px; display:flex; flex-direction:column; gap:6px; }
+  #cs-kicker{ font-family:'Syne',sans-serif; font-weight:800; font-size:11px; letter-spacing:.3em; text-transform:uppercase; color:var(--e-accent, #FF7A2D); }
+  #cs-title{ font-family:'Newsreader',serif; font-style:italic; font-size:30px; line-height:1.1; color:var(--e-ink, #F3EFE4); margin-bottom:18px; }
+  #cs-list{ display:flex; flex-direction:column; gap:10px; }
+  .cs-opt{
+    display:block; width:100%; text-align:left; cursor:pointer;
+    background:var(--e-strong, #221C16); color:var(--e-on-strong, #EDE6D6);
+    border:1px solid var(--e-hair-strong, rgba(237,230,214,.16)); border-radius:6px;
+    font-family:'Syne',sans-serif; font-weight:700; font-size:17px; letter-spacing:.02em;
+    padding:18px 20px; -webkit-tap-highlight-color:transparent; touch-action:manipulation;
+    transition:background .12s, border-color .12s; }
+  .cs-opt:active{ background:var(--e-accent, #FF7A2D); color:var(--e-dice-text, #14110C); border-color:var(--e-accent, #FF7A2D); }
+  .cs-empty{ font-family:'Newsreader',serif; font-style:italic; color:var(--e-mut, rgba(237,230,214,.5)); padding:8px 2px; }
+  #cs-foot{ display:flex; align-items:center; justify-content:space-between; gap:16px; margin-top:20px; }
+  #cs-skip, #cs-back{
+    background:none; border:0; cursor:pointer;
+    font-family:'Syne',sans-serif; font-weight:700; font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--e-mut, rgba(237,230,214,.5)); padding:10px 2px; -webkit-tap-highlight-color:transparent; }
+  #cs-back{ color:var(--e-accent, #FF7A2D); }
+  #cs-skip:active, #cs-back:active{ opacity:.6; }
+
+  #toast{
+    position:fixed; left:50%; bottom:36px;
+    transform:translateX(-50%) translateY(20px);
+    z-index:200; max-width:min(440px, 86vw);
+    background:var(--e-strong, rgba(14,12,10,.98)); color:var(--e-on-strong, #ECE4D2);
+    border:1px solid var(--e-hair-strong, rgba(255,255,255,.16)); border-left:3px solid var(--e-accent, #FF7A2D);
+    border-radius:7px; box-shadow:0 14px 44px rgba(0,0,0,.5);
+    font-family:'Syne',sans-serif; font-weight:600; font-size:13px; letter-spacing:.02em;
+    padding:13px 18px; opacity:0; pointer-events:none;
+    transition:opacity .22s ease, transform .22s ease; }
+  #toast.show{ opacity:1; transform:translateX(-50%) translateY(0); }
+
+  #phone-status{ display:none; }
+  body.input-only #phone-status{
+    display:block; margin:2px 0 14px; padding:15px 16px; border-radius:9px;
+    font-family:'Syne',sans-serif; font-weight:800; font-size:13.5px; letter-spacing:.04em; line-height:1.35;
+    border:1px solid var(--e-hair-strong, rgba(255,255,255,.14));
+    background:var(--e-strong, rgba(255,255,255,.05)); color:var(--e-on-strong, #ECE4D2);
+    transition:background .15s, color .15s, border-color .15s; }
+  body.input-only #phone-status.ps-sent{
+    background:var(--e-accent, #FF7A2D); color:var(--e-dice-text, #14110C); border-color:var(--e-accent, #FF7A2D); }
+  body.input-only #phone-status.ps-sending{ opacity:.8; }
+  body.input-only #phone-status.ps-resolving{ color:var(--e-accent, #FF7A2D); }
 </style>
 </head>
 <body>
@@ -3092,6 +3575,17 @@
     <span class="audio-label">Theme</span>
     <span id="theme-label" class="theme-label">Dark</span>
   </div>
+  <div class="audio-row" id="skin-row" title="Display style">
+    <span class="audio-label">Style</span>
+    <select id="skin-select" class="theme-label theme-select" aria-label="Display style">
+      <option value="vellum">Vellum</option>
+      <option value="editorial">Editorial</option>
+    </select>
+  </div>
+  <div class="audio-row" id="onscreen-dice-row" title="Open the dice roller on this screen when the GM calls for a roll (for games without phones)">
+    <span class="audio-label">Roll on screen</span>
+    <div class="toggle-track" id="osd-track"><div class="toggle-thumb"></div></div>
+  </div>
   <div class="audio-row" id="verbosity-row" title="Narration length the GM targets each turn — shorter = faster turns">
     <span class="audio-label">Narration</span>
     <span class="vb-wrap">
@@ -3111,6 +3605,43 @@
 
 <!-- DM Help — on-demand hint button -->
 <button id="dm-help-btn" title="Request a DM hint for the current scene">◈ DM Help</button>
+
+<!-- Editorial right-edge rail + drawer scrim + on-screen dice drawer + phone settings -->
+<div id="ed-scrim"></div>
+<div id="ed-rail" aria-label="Display controls">
+  <button class="ed-launch" id="ed-launch-input" type="button" data-drawer="input-panel" title="Party input">
+    <span class="ed-ic">✎</span><span>Party</span>
+  </button>
+  <button class="ed-launch" id="ed-launch-dice" type="button" data-drawer="dice-drawer" title="Dice roller">
+    <span class="ed-ic">⚄</span><span>Dice</span>
+  </button>
+  <button class="ed-launch" id="ed-launch-settings" type="button" data-drawer="audio-controls" title="Display settings">
+    <span class="ed-ic">⚙</span><span>Settings</span>
+  </button>
+</div>
+<div id="dice-drawer"><button type="button" id="close-dice-drawer" aria-label="Close dice roller">×</button></div>
+
+<div id="char-select" hidden>
+  <div id="cs-card">
+    <div id="cs-kicker">Phone Controller</div>
+    <div id="cs-title">Who are you playing?</div>
+    <div id="cs-list"><div class="cs-empty">Loading party…</div></div>
+    <div id="cs-foot">
+      <button id="cs-back" type="button">← Back to display</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div id="phone-settings">
+  <button id="ph-set-toggle" type="button" title="Display settings" aria-label="Display settings">⚙</button>
+  <div id="ph-set-menu" role="menu">
+    <button class="ph-set-opt" id="ph-theme-opt" type="button"><span>Theme</span><strong id="ph-theme-val">Dark</strong></button>
+    <label class="ph-set-opt ph-set-row" id="ph-skin-opt"><span>Style</span><select id="ph-skin-select" class="ph-set-select" aria-label="Display style"><option value="vellum">Vellum</option><option value="editorial">Editorial</option></select></label>
+    <button class="ph-set-opt" id="ph-roll-opt" type="button" hidden><span>Rolls</span><strong id="ph-roll-val">Players</strong></button>
+  </div>
+</div>
 
 <!-- Device approval cards — shown when a new LAN device requests input access -->
 <div id="device-approvals"></div>
@@ -3143,6 +3674,7 @@
       <button class="dp-tab"        data-tab="roll" type="button">Roll</button>
       <button class="dp-tab"        data-tab="character" type="button">Sheet</button>
     </div>
+    <div id="phone-status" data-tab-section="move"></div>
     <div id="staged-queue" data-tab-section="move"></div>
     <div id="waiting-indicator" data-tab-section="move"></div>
     <div id="char-tabs" data-tab-section="move">
@@ -5502,7 +6034,12 @@ function openSrdModal(name, category, level) {
 }
 
 function _esc(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function closeSrdModal() {
@@ -5782,12 +6319,23 @@ function _dmHelpReset() {
   _dmHelpBtn.textContent = '◈ DM Help';
 }
 
+let _toastTimer = null;
+function _showToast(msg, ms) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove('show'), ms || 3200);
+}
+
 _dmHelpBtn.addEventListener('click', async () => {
   if (_helpPending) return;
   _helpPending = true;
   _dmHelpBtn.disabled = true;
   _dmHelpBtn.classList.add('pending');
   _dmHelpBtn.textContent = '◈ Thinking…';
+  _showToast('DM Help requested — thinking…');
 
   try {
     const res = await fetch('/help-request', {
@@ -5799,6 +6347,7 @@ _dmHelpBtn.addEventListener('click', async () => {
       _dmHelpBtn.classList.remove('pending');
       _dmHelpBtn.classList.add('locked');
       _dmHelpBtn.textContent = '◈ Running…';
+      _showToast('A hint is already on the way…');
       // Auto-reset when the tutor block arrives (see renderTutorBlock)
       // Safety timeout in case it never arrives
       clearTimeout(_helpResetTimer);
@@ -5809,9 +6358,11 @@ _dmHelpBtn.addEventListener('click', async () => {
       clearTimeout(_helpResetTimer);
       _helpResetTimer = setTimeout(_dmHelpReset, 20000);
     } else {
+      _showToast('DM Help is unavailable right now');
       _dmHelpReset();
     }
   } catch (_) {
+    _showToast('Could not reach the server for DM Help');
     _dmHelpReset();
   }
 });
@@ -5871,6 +6422,25 @@ async function _playSfx(name) {
     src.start();
   } catch (_) {}
 }
+
+(function _initOnscreenDiceToggle() {
+  const row = document.getElementById('onscreen-dice-row');
+  const track = document.getElementById('osd-track');
+  if (!row || !track) return;
+  let on = false;
+  try {
+    on = (localStorage.getItem('gm-onscreen-dice') || localStorage.getItem('dnd-onscreen-dice')) === '1';
+  } catch (_) {}
+  _setTrack(track, on);
+  row.addEventListener('click', () => {
+    on = !on;
+    _setTrack(track, on);
+    try {
+      localStorage.setItem('gm-onscreen-dice', on ? '1' : '0');
+      localStorage.setItem('dnd-onscreen-dice', on ? '1' : '0');
+    } catch (_) {}
+  });
+})();
 
 document.getElementById('sfx-row').addEventListener('click', () => {
   _sfxOn = !_sfxOn;
@@ -6364,6 +6934,58 @@ function _effectiveTheme(theme) {
     refresh();
   });
 
+  (function _initSkinPicker() {
+    const _SKINS = window._SKINS || [
+      { id: 'vellum', label: 'Vellum' },
+      { id: 'editorial', label: 'Editorial' },
+    ];
+    const root = document.documentElement;
+
+    function _read() {
+      let v = null;
+      try { v = localStorage.getItem('gm-skin') || localStorage.getItem('dnd-skin'); } catch (_) {}
+      return _SKINS.some(s => s.id === v) ? v : 'vellum';
+    }
+
+    function _apply(skin) {
+      const s = _SKINS.find(x => x.id === skin) || _SKINS[0];
+      const base = s.base || s.id;
+      if (base === 'vellum') root.removeAttribute('data-skin');
+      else root.setAttribute('data-skin', base);
+      if (s.variant) root.setAttribute('data-variant', s.variant);
+      else root.removeAttribute('data-variant');
+      try {
+        localStorage.setItem('gm-skin', s.id);
+        localStorage.setItem('dnd-skin', s.id);
+      } catch (_) {}
+    }
+
+    function _populate(select, cur) {
+      if (!select) return;
+      select.innerHTML = _SKINS.map(s =>
+        `<option value="${s.id}"${s.id === cur ? ' selected' : ''}>${s.label}</option>`
+      ).join('');
+      select.value = cur;
+    }
+
+    const desktop = document.getElementById('skin-select');
+    const phone   = document.getElementById('ph-skin-select');
+    let skin = _read();
+    _populate(desktop, skin);
+    _populate(phone, skin);
+    _apply(skin);
+
+    function _onChange(e) {
+      skin = e.target.value;
+      _apply(skin);
+      if (desktop && desktop !== e.target) desktop.value = skin;
+      if (phone   && phone   !== e.target) phone.value   = skin;
+    }
+
+    if (desktop) desktop.addEventListener('change', _onChange);
+    if (phone)   phone.addEventListener('change', _onChange);
+  })();
+
   // Track system-pref changes so auto mode stays accurate without reload
   try {
     const mq = window.matchMedia('(prefers-color-scheme: light)');
@@ -6466,6 +7088,27 @@ function _buildCharTabs(players) {
   });
 }
 
+const _PS_TEXT = {
+  compose:   '✎ Your move — type your action below',
+  sending:   '↑ Sending…',
+  sent:      '✓ Sent to the DM — sit tight',
+  resolving: '⟳ The DM is narrating…',
+};
+function _setPhoneStatus(state) {
+  const el = document.getElementById('phone-status');
+  if (!el || !document.body.classList.contains('input-only')) return;
+  el.className = 'ps-' + state;
+  el.dataset.state = state;
+  el.textContent = _PS_TEXT[state] || _PS_TEXT.compose;
+}
+function _refreshPhoneStatus() {
+  const el = document.getElementById('phone-status');
+  if (!el) return;
+  if (el.dataset.state === 'sending' || el.dataset.state === 'resolving') return;
+  const mine = _stagedData && (_stagedData[_selectedChar] || _stagedData['Everybody']);
+  _setPhoneStatus(mine ? 'sent' : 'compose');
+}
+
 // ── Render staged queue ───────────────────────────────────────────
 function _renderStagedQueue(data) {
   _stagedData = data || {};
@@ -6521,6 +7164,8 @@ function _renderStagedQueue(data) {
     entry.appendChild(acts);
     _stagedQueueEl.appendChild(entry);
   });
+
+  _refreshPhoneStatus();
 
   // Badge + auto-open
   if (entries.length > 0) {
@@ -6633,6 +7278,7 @@ async function _stageAction() {
   if (!text) return;
   _stageBtn.disabled = true;
   _stageBtn.textContent = '…';
+  _setPhoneStatus('sending');
 
   // Cache submission in localStorage so text survives page reload
   localStorage.setItem('dnd_staged_input', JSON.stringify({ char: _selectedChar, text, ts: Date.now() }));
@@ -6660,6 +7306,8 @@ async function _stageAction() {
         localStorage.removeItem('dnd_staged_input');
         localStorage.removeItem('dnd_awaiting_approval');
         _inputText.value = '';
+        _toggleReady(_selectedChar);   // one-tap: staging immediately marks ready
+        _setPhoneStatus('sent');
         _sent = true;
         break;
       }
@@ -6922,17 +7570,17 @@ function updateWorldClock(wt) {
   skyRenderer.setState(wt);
 }
 
-// Ruleset badge — '5e 2014' (subdued) or '5e 2024' (amber/gold accent)
+// Ruleset / system-version badge — '5e 2014' / '5e 2024' or system version label
 function updateRulesetBadge(ruleset) {
   const el = document.getElementById('ruleset-badge');
   if (!el) return;
   const rs = String(ruleset || '').trim();
-  if (rs !== '2014' && rs !== '2024') {
+  if (!rs) {
     el.classList.remove('has-data', 'rs-2014', 'rs-2024');
     el.textContent = '';
     return;
   }
-  el.textContent = '5e ' + rs;
+  el.textContent = (rs === '2014' || rs === '2024') ? ('5e ' + rs) : rs;
   el.classList.add('has-data');
   el.classList.toggle('rs-2024', rs === '2024');
   el.classList.toggle('rs-2014', rs === '2014');
@@ -7030,8 +7678,8 @@ function connect() {
       if (payload.stats.world_time) {
         updateWorldClock(payload.stats.world_time);
       }
-      if (payload.stats.ruleset) {
-        updateRulesetBadge(payload.stats.ruleset);
+      if ('system_version' in payload.stats || 'ruleset' in payload.stats) {
+        updateRulesetBadge(payload.stats.system_version || payload.stats.ruleset || '');
       }
     }
     if (payload.staged_inputs !== undefined) {
@@ -7042,6 +7690,15 @@ function connect() {
     }
     if (payload.dm_processing) {
       _showProcessingIndicator();
+      if (document.body.classList.contains('input-only')) {
+        _showToast('✓ The DM has your move');
+        _setPhoneStatus('resolving');
+        clearTimeout(window._psResolveTimer);
+        window._psResolveTimer = setTimeout(() => {
+          const el = document.getElementById('phone-status');
+          if (el && el.dataset.state === 'resolving') { el.dataset.state = ''; _refreshPhoneStatus(); }
+        }, 8000);
+      }
     }
     if (payload.autorun_threshold !== undefined) {
       _autorunThreshold = payload.autorun_threshold;
@@ -7156,21 +7813,204 @@ connect();
     if (ip) ip.classList.remove('collapsed');
     _initInputTabs();
     _initDicePad();
+    _refreshPhoneStatus();
+    if (!_qp.has('char') && !_qp.has('character')) _initCharSelect();
+  } else {
+    const _dd = document.getElementById('dice-drawer');
+    const _pad = document.getElementById('dice-pad');
+    if (_dd && _pad) {
+      _dd.appendChild(_pad);
+      _initDicePad();
+      const _prefill = window._onDiceRequest;
+      const _nameEl = _pad.querySelector('#dp-name');
+      const queued = [];
+      let active = null;
+      function showNext() {
+        active = queued.shift() || null;
+        if (!active) return;
+        if (active.target.toLowerCase() !== 'any') _nameEl.value = active.target;
+        _prefill(active.req);
+        window._edOpenDrawer('dice-drawer');
+      }
+      window._onDiceRequest = req => {
+        const missing = req.onscreen_targets || [];
+        const targets = missing.length ? missing : (_onscreenDiceOn() ? (req.characters || [req.character || 'any']) : []);
+        for (const target of targets) {
+          const key = req.request_id + '/' + target.toLowerCase();
+          if (active?.key !== key && !queued.some(e => e.key === key)) queued.push({req, target, key});
+        }
+        if (!active) showNext();
+      };
+      window._onScreenRollComplete = (id, name) => {
+        if (active?.req.request_id === id &&
+            (active.target.toLowerCase() === 'any' || active.target.toLowerCase() === name.toLowerCase())) {
+          showNext();
+        }
+      };
+      const cancelPad = window._onDiceRequestCancelled;
+      window._onDiceRequestCancelled = id => {
+        for (let i = queued.length - 1; i >= 0; i--) {
+          if (queued[i].req.request_id === id) queued.splice(i, 1);
+        }
+        cancelPad(id);
+        if (active?.req.request_id === id) showNext();
+      };
+      document.getElementById('close-dice-drawer').addEventListener('click', () => window._edCloseDrawer());
+    }
   }
   _initModeSwitcher(_inputMode);
 }
 
-// ── Mode switcher ─────────────────────────────────────────────────────────
-// Two entry points to save players from typing the input URL by hand:
-//   - Full DM view → "Phone Mode" button drops a character picker pulled
-//     from the latest SSE `stats` payload; click a name to jump to
-//     ?view=input&char=<Name>.
-//   - Input view → "Full Display" button bottom-left strips query params
-//     and navigates back to the DM view (useful for reading narration off
-//     the phone without losing the binding next reload).
-// Pure client-side. No server changes needed; the dropdown reads the
-// players array that already arrives via the existing /stream SSE.
-let _modePlayersCache = [];
+function _onscreenDiceOn() {
+  try {
+    return (localStorage.getItem('gm-onscreen-dice') || localStorage.getItem('dnd-onscreen-dice')) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+(function _initEditorialChrome() {
+  const rail  = document.getElementById('ed-rail');
+  const scrim = document.getElementById('ed-scrim');
+  if (rail && scrim) {
+    ['dm-help-btn', 'phone-mode-btn'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && el.parentElement !== rail) rail.appendChild(el);
+    });
+    const _pm = document.getElementById('phone-mode-btn');
+    if (_pm) _pm.innerHTML =
+      '<span class="ed-ic" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />' +
+      '</svg>' +
+      '</span> <span class="ed-lbl">Phone</span>';
+    const launchers = Array.from(rail.querySelectorAll('.ed-launch'));
+    const drawerIds = ['input-panel', 'audio-controls', 'dice-drawer'];
+
+    function closeAll() {
+      drawerIds.forEach(id => {
+        const d = document.getElementById(id);
+        if (d) d.classList.remove('ed-open');
+      });
+      launchers.forEach(b => b.classList.remove('active'));
+      document.body.classList.remove('ed-drawer-open');
+      scrim.classList.remove('on');
+    }
+    function toggle(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const willOpen = !el.classList.contains('ed-open');
+      closeAll();
+      if (willOpen) {
+        if (id === 'input-panel') el.classList.remove('collapsed');
+        el.classList.add('ed-open');
+        const b = rail.querySelector('.ed-launch[data-drawer="' + id + '"]');
+        if (b) b.classList.add('active');
+        document.body.classList.add('ed-drawer-open');
+        scrim.classList.add('on');
+      }
+    }
+    launchers.forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      toggle(b.dataset.drawer);
+    }));
+    scrim.addEventListener('click', closeAll);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAll(); });
+    window._edOpenDrawer = (id) => {
+      const el = document.getElementById(id);
+      if (el && !el.classList.contains('ed-open')) toggle(id);
+    };
+    window._edCloseDrawer = closeAll;
+  }
+
+  (function _initPhoneSettings() {
+    const wrap = document.getElementById('phone-settings');
+    if (!wrap || !document.body.classList.contains('input-only')) return;
+    const tog    = document.getElementById('ph-set-toggle');
+    const menu   = document.getElementById('ph-set-menu');
+    const tVal   = document.getElementById('ph-theme-val');
+    const tRow   = document.getElementById('theme-row');
+    const tLabel = document.getElementById('theme-label');
+    function refreshTheme() {
+      if (tLabel && tVal) tVal.textContent = tLabel.textContent;
+    }
+    refreshTheme();
+    if (tog) tog.addEventListener('click', e => { e.stopPropagation(); menu.classList.toggle('open'); });
+    const tOpt = document.getElementById('ph-theme-opt');
+    if (tOpt) tOpt.addEventListener('click', e => { e.stopPropagation(); if (tRow) tRow.click(); refreshTheme(); });
+    const sOpt = document.getElementById('ph-skin-opt');
+    if (sOpt) sOpt.addEventListener('click', e => e.stopPropagation());
+
+    const boundChar = new URLSearchParams(location.search).get('char')
+                   || new URLSearchParams(location.search).get('character');
+    const rOpt = document.getElementById('ph-roll-opt');
+    const rVal = document.getElementById('ph-roll-val');
+    if (rOpt && rVal && boundChar) {
+      rOpt.hidden = false;
+      let mode = localStorage.getItem('gm-roll-' + boundChar) || localStorage.getItem('dnd-roll-' + boundChar) || 'players';
+      const labels = { players: 'Players', auto: 'Auto-roll' };
+      function applyRoll(post) {
+        rVal.textContent = labels[mode] || 'Players';
+        try {
+          localStorage.setItem('gm-roll-' + boundChar, mode);
+          localStorage.setItem('dnd-roll-' + boundChar, mode);
+        } catch (_) {}
+        if (!post) return;
+        const headers = { 'Content-Type': 'application/json' };
+        if (_dndToken) headers['X-DND-Token'] = _dndToken;
+        fetch('/roll-pref', { method: 'POST', headers,
+          body: JSON.stringify({ character: boundChar, mode }) }).catch(() => {});
+      }
+      applyRoll(true);
+      rOpt.addEventListener('click', e => {
+        e.stopPropagation();
+        mode = (mode === 'auto') ? 'players' : 'auto';
+        applyRoll(true);
+      });
+    }
+
+    document.addEventListener('click', () => menu.classList.remove('open'));
+  })();
+})();
+
+var _modePlayersCache = [];
+
+function _refreshCharSelect() {
+  const list = document.getElementById('cs-list');
+  if (!list) return;
+  const names = _modePlayersCache || [];
+  if (!names.length) {
+    list.innerHTML = '<div class="cs-empty">Loading party…</div>';
+    return;
+  }
+  list.innerHTML = '';
+  names.forEach(name => {
+    const b = document.createElement('button');
+    b.className = 'cs-opt';
+    b.type = 'button';
+    b.textContent = name;
+    b.addEventListener('click', () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('view', 'input');
+      url.searchParams.set('char', name);
+      window.location.href = url.toString();
+    });
+    list.appendChild(b);
+  });
+}
+
+function _initCharSelect() {
+  const cs = document.getElementById('char-select');
+  if (!cs) return;
+  cs.hidden = false;
+  _refreshCharSelect();
+  const back = document.getElementById('cs-back');
+  if (back) back.addEventListener('click', () => {
+    const url = new URL(window.location.href);
+    ['view', 'char', 'character'].forEach(k => url.searchParams.delete(k));
+    window.location.href = url.pathname + (url.searchParams.toString() ? '?' + url.searchParams.toString() : '');
+  });
+}
 
 function _modeSwitcherCachePlayers(players) {
   const names = (players || [])
@@ -7184,6 +8024,7 @@ function _modeSwitcherCachePlayers(players) {
     seen.add(k);
     return true;
   });
+  _refreshCharSelect();
 }
 
 function _initModeSwitcher(inputMode) {
@@ -7235,7 +8076,7 @@ function _initModeSwitcher(inputMode) {
       const opt = document.createElement('button');
       opt.className = 'pm-opt';
       opt.type = 'button';
-      opt.textContent = _escHtml(name);  // safety: textContent already escapes, but keep symmetry
+      opt.textContent = name;
       opt.addEventListener('click', e => {
         e.stopPropagation();
         const url = new URL(window.location.href);
@@ -7536,6 +8377,7 @@ function _initDicePad() {
 
   rollBtn.addEventListener('click', async () => {
     const character = (nameEl.value || '').trim() || 'Player';
+    const rollingRequestId = _activeRequestId;
     const label     = (labelEl.value || '').trim();
     rollBtn.disabled = true;
     document.getElementById('dp-result-line').textContent = '';
@@ -7560,6 +8402,7 @@ function _initDicePad() {
     } catch (_) { /* network error — fall through */ }
 
     await spinPromise;
+    if (_activeRequestId !== rollingRequestId) return;
     if (!result) {
       reel.classList.remove('spinning');
       reel.textContent = '!';
@@ -7602,6 +8445,7 @@ function _initDicePad() {
         done.textContent = '✓ Rolled — waiting for DM';
       }
       _activeRequestId = '';
+      window._onScreenRollComplete?.(rollingRequestId, character);
     } else {
       // Free-roll path: unlock so the player can roll again freely.
       rollBtn.disabled = false;
@@ -7645,6 +8489,7 @@ function _initDicePad() {
     if (!isAny && !targets.includes(me)) return;                  // not for this phone
 
     _activeRequestId = String(req.request_id || '');
+    _setLocked(false);
 
     // Spec → click the matching die button. If unknown, fall back to d20.
     const reqSpec = (req.spec || '1d20').toLowerCase();

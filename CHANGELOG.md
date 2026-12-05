@@ -1,16 +1,30 @@
 # Changelog
 
-All notable changes to open-tabletop-gm are documented here. The skill follows [semantic versioning](https://semver.org/) — `MAJOR.MINOR.PATCH` where MAJOR breaks an existing campaign or workflow, MINOR adds significant new capability, and PATCH fixes bugs without changing behavior.
+All notable changes to **agy-tabletop-gm** (evolved from *open-tabletop-gm*) are documented here. Releases follow [semantic versioning](https://semver.org/) — `MAJOR.MINOR.PATCH`.
 
-The current installed version is recorded in the `VERSION` file at the repo root. Run `python3 scripts/update_skill.py --check` (or `/gm update --check`) to compare your local copy against `origin/main`.
-
-Versions before **0.7.0** are reconstructed retroactively from git history; the dates reflect the commit each version is anchored on. Going forward, every release lands in the same commit as a `VERSION` bump and a CHANGELOG entry.
-
-This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](https://github.com/neuralinitiative/claude-dnd-skill). It tracks behind on features that need adaptation for non-Claude tooling and for system-agnostic design; the goal is parity on what makes sense to port and an independent track on what doesn't.
+The current installed version is recorded in the [`VERSION`](VERSION) file at the repo root (`1.0.0`). Run `python3 scripts/update_skill.py --check` (or `/gm update --check`) to inspect updates cleanly.
 
 ---
 
-## [Unreleased]
+## [1.0.0] — 2026-12-04 — Antigravity Native Edition (`agy-tabletop-gm`)
+
+Rebuilt from `open-tabletop-gm` (`v0.18.0`) + [`claude-dnd-skill`](https://github.com/neuralinitiative/claude-dnd-skill) `v2.7.0` as an Antigravity-native multi-system RPG Game Master plugin (`dnd5e` `2014`/`2024`, `pf2e`, `brp`, `cwn`).
+
+### Changed — Native Antigravity Architecture & Retiring OpenCode
+- **Plugin manifest & progressive 4-layer skill structure:** Added root `plugin.json`, `assets/logo.png`, `VERSION` (`1.0.0`), concise always-on `skills/gm/SKILL.md` (`<= 8,500` chars), and on-demand L2/L3 docs under `skills/gm/references/` and `scripts/{startup,combat,general,character}.md`.
+- **Retired OpenCode / LM Studio compat:** Removed `probe/`, `docs/LLM-GUIDE.md`, `docs/model-configs/`, legacy root `SKILL*.md` files, and `opencode` backend fallback paths.
+- **Storage, project isolation & runtime decoupling:** Global campaigns default to `~/agy-tabletop-gm/` (`AGY_GM_CAMPAIGN_ROOT` > `GM_CAMPAIGN_ROOT` with transparent fallback read from `~/open-tabletop-gm/`). Added `--project <dir>` (`--data-dir`, `--uninstall`, `--doctor`) in `scripts/install_agy.py` for self-contained workspace installs under `<project>/.agents/` + `.agents/agy-gm-project.json` + `<project>/data/{campaigns,characters,.runtime}`, automatic `AGY_GM_WORKSPACE` propagation across `paths.py`, `autosave_checkpoint.py` hook stdin, and `display/start-display.sh`, strict global/legacy isolation in project mode, and project-scoped `path_config.py`. Ephemeral display/runtime state moves out of the plugin tree into `<data-root>/.runtime/` (`display/runtime_paths.py`, `AGY_GM_RUNTIME_DIR`).
+- **Model routing at the table:** Python handles mechanics and Hydrogen handles optional text extraction. Players choose the main model (usually Neon), and companions inherit it. An import preserves the player's model choice across chunks and resumes. During play, an unexpected choice that changes the campaign's direction can trigger a Carbon consultation. The main GM brings its advice back to the table.
+
+Installation, two-session play, rules and AGY desktop verification are recorded in the [release acceptance report](docs/AGY-ACCEPTANCE.md).
+
+### Added — Gameplay, Antigravity Integrations & Display Editorial Skin
+- **Lazy-Corpus Campaign Import & Continuity Tools:** Multi-column PDF ordering (`import_campaign.py`), `scripts/corpus_check.py`, `templates/arc.md`, `## Pinned Facts` (`/gm pin`), deterministic party diff (`scripts/session_recap.py`), rollable oracles (`scripts/oracle.py`), full names and explicit spoken-name aliases across scripts (`name_registry.py clashes`), and `gm_graph.py --apply` + corrupt-graph backup protection.
+- **D&D 5e 2024 & Multi-System Mechanics:** `systems/dnd5e/mastery.py` (`combat.py mastery` / `--mastery`), `--effects` roll modifiers (`tracker.py --mod/--on`, `dice.py --effects`, `combat.py --effects`, `tracker.py rest`), and ruleset parity across `systems/dnd5e/{character,lookup,build_srd,xp}.py`.
+- **Antigravity Plugin Installer, Agent, Hooks & Display Turn CLI:** `scripts/install_agy.py` (`plugin`/`skill`, `--link`/`--copy`, `--doctor`, `--uninstall`), isolated multi-system `agents/companion.md` + `templates/companion.md`, `hooks.json` (`SessionStart` + `Stop` via `scripts/autosave_checkpoint.py`), and prefix-approvable `scripts/gm_display_turn.py`.
+- **Display Editorial (`Colossal`) Skin & Table Ergonomics:** `data-skin="editorial"` + `#skin-select`/`#ph-skin-select`, right-edge rail & `#dice-drawer` with `onscreen_targets` auto-open, phone `Rolls` (`/roll-pref`) toggle, one-tap status strip, `--xp-award` banners, plus `gm_graph.py --mermaid` and `/gm illustrate` workflow.
+
+---
 
 ## [0.18.0] — 2026-11-08 — A Fourth Game, and a City to Play It In
 

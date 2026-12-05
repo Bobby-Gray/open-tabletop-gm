@@ -52,9 +52,7 @@ import sys
 import subprocess
 import argparse
 
-from paths import campaigns_dir as _campaigns_dir
-
-_CAMPAIGNS_DIR = _campaigns_dir()
+from paths import child_env, find_campaign
 
 _SCRIPTS_DIR = pathlib.Path(__file__).parent
 SEND_PY = str(_SCRIPTS_DIR.parent / "display" / "send.py")
@@ -82,9 +80,7 @@ HOURS_PER_TIME = {
 
 
 def _cal_path(campaign: str) -> str:
-    d = str(_CAMPAIGNS_DIR / campaign)
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, "calendar.json")
+    return str(find_campaign(campaign) / "calendar.json")
 
 
 def _load(campaign: str) -> dict:
@@ -96,7 +92,9 @@ def _load(campaign: str) -> dict:
 
 
 def _save(campaign: str, cal: dict) -> None:
-    with open(_cal_path(campaign), "w", encoding="utf-8") as f:
+    path = pathlib.Path(_cal_path(campaign))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
         json.dump(cal, f, indent=2)
 
 
@@ -176,11 +174,10 @@ def _send_date(cal: dict) -> None:
     """Push the current date announcement to the display."""
     msg = f"📅 {_format_date(cal)}"
     try:
-        proc = subprocess.Popen(
-            [sys.executable, SEND_PY, "--dice"],
-            stdin=subprocess.PIPE, capture_output=True, timeout=3,
+        subprocess.run(
+            [sys.executable, SEND_PY, "--dice"], input=msg, text=True, encoding="utf-8",
+            capture_output=True, timeout=3, env=child_env(),
         )
-        proc.communicate(input=msg.encode())
     except Exception:
         pass
 
@@ -244,7 +241,8 @@ def cmd_advance(campaign: str, amount: int, unit: str) -> None:
     _advance_effects(campaign, total_hours)
 
 
-def cmd_rest(campaign: str, rest_type: str) -> None:
+def cmd_rest(campaign: str, rest_type: str, unfed=(), ineligible=()) -> None:
+    import tracker
     cal = _load(campaign)
     if not cal:
         print("Calendar not initialised. Run `calendar.py -c <campaign> init` first.")
@@ -256,12 +254,12 @@ def cmd_rest(campaign: str, rest_type: str) -> None:
     else:
         hours = 8
         label = "Long rest (+8 hours)"
+    tracker.cmd_rest(campaign, rest_type, unfed=unfed, ineligible=ineligible)
     _advance_hours(cal, hours)
 
     _save(campaign, cal)
     print(f"  {label} → {_format_date(cal)}")
     _send_date(cal)
-    _advance_effects(campaign, hours, end_concentration=(rest_type == "long"))
 
 
 def cmd_now(campaign: str) -> None:
@@ -352,6 +350,10 @@ def main() -> None:
 
     rst = sub.add_parser("rest", help="Advance time for a short or long rest")
     rst.add_argument("type", choices=["short","long"])
+    rst.add_argument("--unfed", action="append", default=[], metavar="NAME",
+                     help="2014 D&D: this character lacked food or water")
+    rst.add_argument("--ineligible", action="append", default=[], metavar="NAME",
+                     help="Character received no rest benefit (e.g. started at 0 HP)")
 
     sub.add_parser("now", help="Print current date/time")
 
@@ -371,7 +373,7 @@ def main() -> None:
 
     if   args.cmd == "init":    cmd_init(args.campaign, args)
     elif args.cmd == "advance": cmd_advance(args.campaign, args.amount, args.unit)
-    elif args.cmd == "rest":    cmd_rest(args.campaign, args.type)
+    elif args.cmd == "rest":    cmd_rest(args.campaign, args.type, args.unfed, args.ineligible)
     elif args.cmd == "now":     cmd_now(args.campaign)
     elif args.cmd == "set":     cmd_set(args.campaign, args.date, args.time)
     elif args.cmd == "time":    cmd_time(args.campaign, args.tod)

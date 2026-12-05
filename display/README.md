@@ -1,86 +1,18 @@
-# DnD DM Display — Cinematic Spectator Screen
+# Tabletop GM live display
 
-Renders your DM session as a cinematic full-screen display on a browser tab.
-View it on a TV, iPad, tablet, phone, or second monitor — any device on your network.
-You continue typing in the terminal as normal.
+Open the display address on a TV, second monitor or player phone. Antigravity hosts the game. The display receives narration, dice, party stats and player actions over the project's own server.
 
-```
-Terminal (you type here — claude runs directly, no wrapper needed)
-    ↓ send.py calls (narration, dice, NPC dialogue, stat changes)
- Flask on http://localhost:5001
-    ↓ SSE stream
- Browser tab (any device on your network)
-    TV — Cast tab or screen mirror
-    iPad / tablet — open in Safari or Chrome via LAN
-    Second monitor — open http://localhost:5001 in a local window
-```
+## Start a table
 
----
-
-## Setup
-
-### 1. Install dependencies
+Install the full plugin or standalone skill as described in the [setup guide](../docs/AGY-GUIDE.md). In the game project run `agy`, choose `/gm load` and select a display mode. For manual operation use the fixed commands below with the actual plugin root.
 
 ```bash
-cd display
-pip3 install -r requirements.txt
+python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_display_turn.py start
+python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_display_turn.py status
+python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_display_turn.py register "Harbor"
 ```
 
-### 2. Start the Flask server
-
-```bash
-# Localhost only (default) — HTTP, auto-kills any previous instance
-bash display/start-display.sh
-
-# LAN mode — HTTP, accessible from phones, tablets, other devices on your network
-bash display/start-display.sh --lan
-
-# LAN mode with TLS — HTTPS, for public or untrusted networks
-bash display/start-display.sh --lan --tls
-```
-
-**HTTP is the default.** No certificate warnings — guests and new devices connect instantly
-with no setup required. This is the recommended mode for home and trusted networks.
-
-**`--tls` is an explicit opt-in** for public or untrusted networks. When `--tls` is used:
-- A self-signed certificate is auto-generated (10-year validity, LAN IP in SAN)
-- A plain HTTP server starts on `:8080` so devices can download `cert.pem`
-- Full per-platform install instructions are printed to the CLI (iOS, Android, Mac)
-
-In LAN mode a token is generated and stored at `.token`. The `send.py` and `push_stats.py`
-scripts read this file automatically.
-
-### 3. Open the browser tab
-
-```
-http://localhost:5001
-# or from another device (LAN mode):
-http://<your-machine-ip>:5001
-# with --tls:
-https://<your-machine-ip>:5001
-```
-
-**To display on a TV or other device:**
-- **Cast tab** — Chrome → three-dot menu → Cast → Cast tab → select your Chromecast or smart TV
-- **Screen mirror** — macOS Control Centre → Screen Mirroring → Apple TV / AirPlay receiver
-- **iPad / tablet** — start with `--lan`, open `http://<your-ip>:5001` in Safari or Chrome
-- **Second monitor** — drag the browser window to the second display
-
-### 4. Start your Claude session
-
-Run `claude` directly in your terminal — no wrapper needed. The DM skill sends each narration
-block, dice result, and stat update to the display via `send.py` calls automatically.
-
-To load a campaign with the display already running:
-
-```
-/dnd load <campaign-name>
-```
-
-The skill will detect the running display and push party stats, world time, and factions
-to the sidebar on load.
-
----
+Open the address printed by this instance. Use `start --lan` to include phones on the local network or `start --lan --tls` for HTTPS. For a self-signed certificate follow the instructions printed for that instance. Its token, protocol, port and logs live in its runtime directory. Cast the browser tab or mirror the screen to show the table on a TV.
 
 ## How it works
 
@@ -90,7 +22,7 @@ to the sidebar on load.
 | `autorun_wait.py` | Blocking wait for autorun mode — pure-python (TCC-safe), drives the turn loop between responses |
 | `send.py` | Single pipeline for all display updates — narration, dice, NPC dialogue, stat changes, timed effects |
 | `push_stats.py` | Bulk stat pushes (party load, turn order, world time, factions) |
-| `check_input.py` | Drains the player input queue (autorun mode) — called at turn start |
+| `check_input.py` | Reads ready player batches (autorun mode) — called at turn start |
 | `dm_help.py` | One-shot hint fired by the ◈ GM Help button on the display |
 | `audio.py` | Scans narration for SFX triggers; serves synthesized WAV files to browsers |
 | `index.html` | Typewriter rendering, sky canvas, particle system, CSS gradient crossfades |
@@ -129,7 +61,7 @@ A canvas layer above the scene background renders a live sky driven by `world_ti
 Push world_time updates via `push_stats.py`:
 
 ```bash
-python3 push_stats.py --world-time \
+python3 -B "<plugin-root>/scripts/gm.py" display/push_stats.py --world-time \
   '{"date":"19 Ashveil 1312 AR","day_name":"Moonday","time":"morning","season":"Long Hollow","weather":"calm"}'
 ```
 
@@ -158,17 +90,17 @@ Effects are started and ended via `send.py` flags, bundled with narration:
 
 ```bash
 # Start a round-based concentration spell
-python3 send.py --effect-start "Aldric:Web:10r:conc" --stat-slot-use "Aldric:2" << 'DNDEND'
+python3 -B "<plugin-root>/scripts/gm.py" display/send.py --effect-start "Aldric:Web:10r:conc" --stat-slot-use "Aldric:2" << 'DNDEND'
 Aldric raises his hand and a thick curtain of webbing erupts across the corridor...
 DNDEND
 
 # Start a time-based effect (minutes — live countdown in sidebar)
-python3 send.py --effect-start "Mira:Disguise Self:1h" << 'DNDEND'
+python3 -B "<plugin-root>/scripts/gm.py" display/send.py --effect-start "Mira:Disguise Self:1h" << 'DNDEND'
 Mira's features shift and blur, settling into an unfamiliar face.
 DNDEND
 
 # Narrative end (broken, dispelled, dropped)
-python3 send.py --effect-end "Aldric:Web" << 'DNDEND'
+python3 -B "<plugin-root>/scripts/gm.py" display/send.py --effect-end "Aldric:Web" << 'DNDEND'
 The webs shred and fall as Aldric's concentration shatters under the blow.
 DNDEND
 ```
@@ -183,7 +115,7 @@ When a round-based effect expires naturally (reaches 0 on turn advance), the dis
 
 ### Player input panel (autorun mode)
 
-When autorun is enabled, a collapsible input panel appears at the bottom of the display. Players on any device can submit their action before their turn with a **one-tap send** (no separate stage/ready step), and a status strip tracks the turn — *Your move → Sending… → Sent → ✓ The GM has your move → narrating*. The `✓ The GM has your move` toast fires when `check_input.py` actually drains the action off the queue, not just when it's staged. A pie-clock countdown shows the remaining wait window; the queued action is picked up automatically by `check_input.py` at turn start.
+When autorun is enabled, a collapsible input panel appears at the bottom of the display. Players on any device can submit their action before their turn with a **one-tap send** (no separate stage/ready step), and a status strip tracks the turn — *Your move → Sending… → Sent → ✓ The GM has your move → narrating*. The `✓ The GM has your move` toast fires when `check_input.py` acknowledges a delivered batch, not just when it's staged. A pie-clock countdown shows the remaining wait window; the queued action is picked up automatically by `check_input.py` at turn start.
 
 Device approval defaults to trusting any LAN device; set `GM_REQUIRE_APPROVAL=1` to restore the approve/deny gate.
 
@@ -198,14 +130,7 @@ Enable autorun:
 
 The ◈ button in the top-right corner fires a one-shot hint from `dm_help.py` — a single `--tutor` block appears in the feed with a tactical suggestion for the current situation. This is separate from tutor mode (`/gm tutor on`) which appends hints to every response.
 
-**Which model generates the hint** is model-agnostic — OTGM shells out to whatever code-driven LLM you already run, with no hard dependency on any vendor:
-
-- `OTGM_HINT_CMD` — set this to your model command and OTGM uses it verbatim. The command receives the full prompt on **stdin** and must print the hint to **stdout**. Examples: `export OTGM_HINT_CMD='llm -m mistral-large-latest'`, `export OTGM_HINT_CMD='gemini -p'`, `export OTGM_HINT_CMD='claude -p'`.
-- If unset, OTGM auto-detects a known CLI on `PATH` (`claude`, `opencode`, `gemini`, `llm`) and uses its non-interactive mode. Claude is supported but never required.
-- `OTGM_HINT_MODEL` — optionally pin a model for the auto-detected backend.
-- `OTGM_HINT_TIMEOUT` — seconds before the hint call is abandoned (default 60).
-
-If no backend is found, the hint feature simply no-ops — a missing or misconfigured model degrades to "no hint," it never interrupts play.
+AGY requests Gemini 4 Hydrogen for hints. Set `AGY_GM_LIGHT_MODEL` to a different installed model ID if needed. An explicit `AGY_GM_HINT_CMD` (also recognized as `OTGM_HINT_CMD`) receives the folded prompt on stdin and returns a hint on stdout. With AGY unavailable and no configured client, local dice, tracking and saves still work. `AGY_GM_HINT_TIMEOUT` sets the time limit in seconds.
 
 ### Sound effects
 
@@ -230,76 +155,14 @@ The Sound Effects toggle in the top-right corner of the display enables/disables
 
 ## Troubleshooting
 
-**Nothing appears on screen**
-- Confirm Flask is running: `curl -s http://localhost:5001/ping` should return `ok` (use `https://` if started with `--tls`)
-- Confirm you're running the DM skill (`/dnd load`) rather than bare `claude`
-- Check the browser console for SSE connection errors
+- If the screen is empty, use the project's `gm_display_turn.py status` action, open its printed address, and register the selected campaign. Reconnecting browsers receive its tail and sidebar.
+- For phones on the LAN, select LAN mode and permit the displayed port in the local firewall. In TLS mode install the certificate for this instance.
+- For timed effects, inspect the player's effects in the runtime directory's `stats.json`. Enable Sound Effects in the browser to unlock Web Audio. Optional server-side audio uses NumPy.
+- An optional POSIX PTY wrapper runs `agy` by default. Setting `GM_AGENT_CMD` explicitly chooses another interactive client.
 
-**Browser shows certificate warning**
-- Only expected when started with `--tls`. Click "Advanced → Proceed" once; the browser will remember it.
-- In HTTP mode (default) there are no certificate warnings.
-
-**Scene never changes**
-- Scene detection requires keywords in the DM narration
-- The buffer window is 20 chunks — it may take a few paragraphs to trigger
-
-**Timed effect pills not appearing**
-- Confirm `--effect-start` was sent in the `send.py` call that delivered the narration
-- Check `stats.json` in the display directory — effects should appear under the player's `effects` array
-- If the 2-minute Disguise Self pill isn't counting down, check that `started_at` is a Unix timestamp (not zero)
-
-**Sound effects not playing**
-- Click the Sound Effects toggle once to enable; this also unlocks the Web Audio context
-- Confirm numpy is installed: `python3 -c "import numpy; print(numpy.__version__)"`
-- Check browser console for fetch errors to `/audio/sfx/<name>`
-
-**Particles are slow / choppy**
-- Reduce particle count in `index.html` → `PARTICLE_COUNT` object
-- Mist and ripples use canvas ellipses; leaves use `save()/restore()` — reduce these first
-
-**LAN mode — browsers on other devices can't connect**
-- Confirm the server started with `--lan` (look for `LAN mode (0.0.0.0:5001)` in output)
-- Check your machine's firewall allows port 5001 inbound TCP
-
-**TLS cert install — iOS**
-- In Safari, open `http://<your-ip>:8080/cert.pem` → tap Allow to download
-- Go to Settings → General → VPN & Device Management → install the downloaded profile
-- Go to Settings → General → About → Certificate Trust Settings → enable full trust for the cert
-
----
-
-## Quick reference
+## Send a turn and close the display
 
 ```bash
-DISPLAY=display
-
-# Start the display (force-kills any previous instance)
-bash $DISPLAY/start-display.sh
-# or for LAN access (HTTP, no cert required):
-bash $DISPLAY/start-display.sh --lan
-# or for LAN with TLS (public/untrusted networks):
-bash $DISPLAY/start-display.sh --lan --tls
-
-# Open the display BEFORE starting your session
-open http://localhost:5001   # same machine
-# or: open http://<your-ip>:5001  (LAN device)
-# with --tls: open https://<your-ip>:5001
-
-# Start a session — no wrapper needed
-claude   # then: /dnd load <campaign>
-
-# Send narration manually
-python3 $DISPLAY/send.py << 'DNDEND'
-The door groans open onto darkness.
-DNDEND
-
-# Send with stat changes bundled
-python3 $DISPLAY/send.py --stat-hp "Mira:8:17" --stat-condition-add "Mira:Poisoned" << 'DNDEND'
-The dart catches Mira in the neck. She staggers.
-DNDEND
-
-# Start a timed effect
-python3 $DISPLAY/send.py --effect-start "Mira:Bless:10r:conc" << 'DNDEND'
-Mira's prayer takes hold — a faint golden shimmer surrounds the party.
-DNDEND
+python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_display_turn.py send --narration "The door opens." --stat-hp "Mira:8:17"
+python3 -B "<plugin-root>/scripts/gm.py" scripts/gm_display_turn.py stop
 ```

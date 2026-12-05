@@ -1,107 +1,103 @@
 #!/usr/bin/env python3
-"""
-check_input.py — Non-blocking check for queued player input.
-
-Drains the display companion's player input queue and prints any pending
-actions to stdout, then exits. If the queue is empty, exits silently.
-
-Primary path — HTTP drain endpoint (display running):
-  POSTs to /player-input/drain, which clears both the in-memory queue and
-  the persisted .input_queue file atomically. Follows send.py's token/scheme
-  pattern for auth and TLS.
-
-Fallback path — file read (display not running or unreachable):
-  Reads .input_queue directly and writes [] to clear it. Useful after a
-  display crash or when running without the companion.
-
-Output format (when non-empty):
-  [CharName]: action text
-  [CharName2]: action text
-
-One line per character. Called at the start of each GM turn:
-  python3 display/check_input.py
-"""
+"""Deliver the next batch of player actions. The legacy text CLI acknowledges on flush."""
 import json
-import os
 import pathlib
-import ssl
 import sys
-import urllib.request
+import time
 
-_DIR         = pathlib.Path(__file__).parent
-_SCHEME_FILE = _DIR / ".scheme"
-_SCHEME      = _SCHEME_FILE.read_text(encoding="utf-8").strip() if _SCHEME_FILE.exists() else "http"
-DRAIN_URL    = f"{_SCHEME}://localhost:5001/player-input/drain"
-TOKEN_FILE   = _DIR / ".token"
-QUEUE_FILE   = _DIR / ".input_queue"
-NARRATION_TARGET = _DIR / "narration_target"   # set by the display's Narration slider
-ROLL_PREFS       = _DIR / "roll_prefs.json"    # per-character roll overrides (Settings → Rolls)
-
-_SSL_CTX = None
-if _SCHEME == "https":
-    _SSL_CTX = ssl.create_default_context()
-    _SSL_CTX.check_hostname = False
-    _SSL_CTX.verify_mode    = ssl.CERT_NONE
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import input_batches
+from runtime_paths import instance, local_request, rt
 
 
-def _narration_directive() -> str:
-    """A bracketed length directive the GM honors this turn, or '' if unset."""
+def _directives():
+    result = []
     try:
-        if NARRATION_TARGET.exists():
-            n = NARRATION_TARGET.read_text(encoding="utf-8").strip()
-            if n.isdigit() and int(n) > 0:
-                return (f"[[Narration length for this turn: aim for ~{n} words. "
-                        f"The table set this — keep it concise; do not pad.]]")
-    except Exception:
+        prefs = json.loads(pathlib.Path(rt("roll_prefs.json")).read_text(encoding="utf-8"))
+        result.extend(f"[[{c} roll mode: {m}]]" for c, m in prefs.items() if m in ("auto", "players"))
+    except (OSError, ValueError, AttributeError):
         pass
-    return ""
-
-
-def _roll_directives() -> str:
-    """One [[<Char> roll mode: …]] line per per-character override, or '' if none."""
     try:
-        if ROLL_PREFS.exists():
-            prefs = json.loads(ROLL_PREFS.read_text(encoding="utf-8"))
-            lines = [f"[[{c} roll mode: {m}]]" for c, m in prefs.items()
-                     if m in ("auto", "players")]
-            return "\n".join(lines)
-    except Exception:
+        n = int(pathlib.Path(rt("narration_target")).read_text(encoding="utf-8"))
+        if n > 0:
+            result.append(f"[[Narration length for this turn: aim for ~{n} words. The table set this — keep it concise; do not pad.]]")
+    except (ValueError, OSError):
         pass
-    return ""
+    return result
 
 
-def _print_entries(entries: list) -> None:
-    if not entries:
+def _post(route, body):
+    data = instance()
+    if not data:
         return
-    for d in (_roll_directives(), _narration_directive()):
-        if d:
-            print(d)
-    for entry in entries:
-        char = entry.get("character", "Player")
-        text = entry.get("text", "").strip()
-        if text:
-            print(f"[{char}]: {text}")
+    try:
+        token_path = pathlib.Path(rt(".token"))
+        token = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
+        local_request(data, route, payload=json.dumps(body).encode(), headers={"X-DND-Token": token}, timeout=1)
+    except OSError:
+        pass
 
 
-# Primary: HTTP drain — clears memory and file atomically
-try:
-    token = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""
-    req = urllib.request.Request(
-        DRAIN_URL, method="POST",
-        headers={"X-Token": token, "Content-Length": "0"},
-    )
-    with urllib.request.urlopen(req, context=_SSL_CTX, timeout=2) as resp:
-        entries = json.loads(resp.read())
-    _print_entries(entries)
-    sys.exit(0)
-except Exception:
-    pass
+def notify():
+    _post("/queue/consumed", {})
 
-# Fallback: read queue file directly (display not running or unreachable)
-try:
-    if QUEUE_FILE.exists():
-        entries = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
-        QUEUE_FILE.write_text("[]", encoding="utf-8")   # clear without deleting — app sees empty queue on next persist
-        _print_entries(entries)
-except Exception:
-    pass
+
+def _waiting(value, campaign):
+    data = {"autorun_waiting": value, "expected_campaign": campaign}
+    if value:
+        interval = 60
+        try:
+            import re
+            from paths import find_campaign
+            state = (find_campaign(campaign) / "state.md").read_text(encoding="utf-8")
+            match = re.search(r"autorun_interval:\s*(\d+)", state)
+            if match:
+                interval = int(match.group(1))
+        except (ValueError, OSError):
+            pass
+        data["autorun_cycle"] = {"interval": interval, "ts": time.time()}
+    _post("/stats", data)
+
+
+def poll(*, as_json=False, consumer=None, wait=False, timeout=0):
+    def output(batch):
+        lines = _directives() + input_batches.lines(batch) if batch else []
+        if as_json:
+            print(json.dumps({"batch_id": batch["batch_id"] if batch else None,
+                              "has_input": bool(batch), "lines": lines}), flush=True)
+        elif lines:
+            print("\n".join(lines), flush=True)
+
+    campaign = input_batches.campaign()
+    deadline = time.monotonic() + (timeout or 540)
+    announced = False
+    try:
+        while True:
+            if input_batches.campaign() != campaign:
+                output(None)
+                return 0
+            if consumer:
+                batch = input_batches.claim(consumer, campaign)
+                if batch:
+                    output(batch)
+                    return 0
+            elif input_batches.deliver(output, campaign):
+                notify()
+                return 0
+            if not wait or time.monotonic() >= deadline:
+                output(None)
+                return 0
+            if not announced:
+                _waiting(True, campaign)
+                announced = True
+            time.sleep(min(.3, max(0, deadline - time.monotonic())))
+    finally:
+        if announced:
+            _waiting(False, campaign)
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(poll())

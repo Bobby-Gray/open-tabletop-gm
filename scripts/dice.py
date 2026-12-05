@@ -38,6 +38,7 @@ Output (unless --silent):
     For advantage/disadvantage, shows both rolls and which was taken.
 """
 
+import os
 import re
 import secrets
 import sys
@@ -54,9 +55,10 @@ def parse_notation(notation: str):
     notation = notation.strip().lower()
 
     # Strip advantage/disadvantage suffix
-    adv = "adv" in notation or "advantage" in notation
-    dis = "dis" in notation or "disadvantage" in notation
-    notation = re.sub(r'\s*(adv|dis|advantage|disadvantage)\w*', '', notation).strip()
+    modes = re.findall(r'disadvantage|advantage|dis|adv', notation)
+    adv = any(m.startswith("adv") for m in modes)
+    dis = any(m.startswith("dis") for m in modes)
+    notation = re.sub(r'disadvantage|advantage|dis|adv', '', notation).strip()
 
     # Match: [N]d[S][kh/kl N][+/-M]
     pattern = r'^(\d*)d(\d+)(?:(kh|kl)(\d+))?([+-]\d+)?$'
@@ -81,7 +83,7 @@ def roll_dice(num_dice, die_size):
 
 # ── What a natural 20 / natural 1 means, per system ──────────────────────────
 
-VS_KINDS = ("check", "save", "attack")
+VS_KINDS = ("check", "save", "attack", "death")
 
 PF2E_DEGREES = ("CRITICAL FAILURE", "FAILURE", "SUCCESS", "CRITICAL SUCCESS")
 
@@ -137,6 +139,14 @@ def d20_verdict(natural: int, total: int, vs: str = "", dc=None,
             if dc is not None:
                 return f"  vs AC {dc} — {'HIT' if total >= dc else 'MISS'}"
             return ""
+        if vs == "death":
+            if natural == 20:
+                return "  *** nat 20 — regains 1 HP and is conscious ***"
+            if natural == 1:
+                return "  *** nat 1 — counts as TWO failures ***"
+            if dc is not None:
+                return f"  vs DC {dc} — {'SUCCESS' if total >= dc else 'FAILURE'}"
+            return ""
     elif rule == "save_auto" and vs == "save":
         if dc is not None:
             if natural in (1, 20):
@@ -174,12 +184,27 @@ def d20_verdict(natural: int, total: int, vs: str = "", dc=None,
     return ""
 
 
-def _dc_verdict(total: int, dc) -> str:
+def _dc_verdict(total: int, dc, system="", percentile=False) -> str:
     """A multi-die roll against --dc: a 2d6 skill check, or 3d6kh2. No
     natural-number rule applies to these in any bundled system."""
     if dc is None:
         return ""
+    if system == "brp" and percentile:
+        passed = total <= min(95, max(5, dc))
+        return f"  vs skill {dc}% — {'SUCCESS' if passed else 'FAILURE'}"
     return f"  vs DC {dc} — {'SUCCESS' if total >= dc else 'FAILURE'}"
+
+
+def roll_extra(notation: str) -> tuple:
+    """Roll a modifier such as '+1d4', '-1d4' or '+2'; return (value, rolls)."""
+    m = re.match(r'^([+-]?)(?:(\d*)d(\d+)|(\d+))$', notation.strip().lower())
+    if not m:
+        raise ValueError(f"Cannot parse modifier: '{notation}'")
+    sign = -1 if m.group(1) == "-" else 1
+    if m.group(3):
+        rolls = roll_dice(int(m.group(2) or 1), int(m.group(3)))
+        return sign * sum(rolls), rolls
+    return sign * int(m.group(4)), []
 
 
 def format_modifier(mod):
@@ -188,10 +213,36 @@ def format_modifier(mod):
     return f" + {mod}" if mod > 0 else f" - {abs(mod)}"
 
 
+def _apply_extras(total: int, raw, silent: bool, vs: str, dc, system: str, extras,
+                  percentile=False) -> int:
+    """Roll tracked modifiers, emit total + deferred verdict when extras exist."""
+    for label, note in extras or []:
+        val, r = roll_extra(note)
+        total += val
+        if not silent:
+            detail = f"{r} = " if r else ""
+            print(f"  {label} {note}: {detail}{val:+d}")
+    if silent:
+        return total
+    if extras:
+        verdict = d20_verdict(raw, total, vs, dc, system) if raw is not None else _dc_verdict(total, dc, system, percentile)
+        print(f"Total: {total}{verdict}")
+    return total
+
+
 def run(notation: str, silent: bool = False, vs: str = "", dc=None,
-        system: str = "dnd5e") -> int:
+        system: str = "dnd5e", extras=None) -> int:
     num_dice, die_size, modifier, keep_mode, keep_count, adv, dis = parse_notation(notation)
     single_d20 = num_dice == 1 and die_size == 20
+    percentile = num_dice == 1 and die_size == 100
+    if extras and any(value == "disadvantage" for _, value in extras):
+        if single_d20:
+            if not silent:
+                print("Exhaustion: disadvantage")
+            dis = True
+        extras = [(label, value) for label, value in extras if value != "disadvantage"]
+    if adv and dis:
+        adv = dis = False
 
     # Advantage / disadvantage (only meaningful for single d20)
     if adv or dis:
@@ -201,16 +252,18 @@ def run(notation: str, silent: bool = False, vs: str = "", dc=None,
         total_b = sum(roll_b) + modifier
         chosen = max(total_a, total_b) if adv else min(total_a, total_b)
         label = "ADV" if adv else "DIS"
+        natural = None
+        if single_d20:
+            taken = "A" if (adv and total_a >= total_b) or (dis and total_a <= total_b) else "B"
+            natural = (roll_a if taken == "A" else roll_b)[0]
+        else:
+            taken = "A" if (adv and total_a >= total_b) or (dis and total_a <= total_b) else "B"
         if not silent:
             print(f"[{label}] Roll A: {roll_a} = {total_a}{format_modifier(modifier)}")
             print(f"[{label}] Roll B: {roll_b} = {total_b}{format_modifier(modifier)}")
-            taken = "A" if (adv and total_a >= total_b) or (dis and total_a <= total_b) else "B"
-            flag = ""
-            if single_d20:
-                natural = (roll_a if taken == "A" else roll_b)[0]
-                flag = d20_verdict(natural, chosen, vs, dc, system)
+            flag = "" if extras else (d20_verdict(natural, chosen, vs, dc, system) if single_d20 else "")
             print(f"Takes roll {taken} → Total: {chosen}{flag}")
-        return chosen
+        return _apply_extras(chosen, natural if single_d20 else None, silent, vs, dc, system, extras)
 
     rolls = roll_dice(num_dice, die_size)
 
@@ -225,33 +278,34 @@ def run(notation: str, silent: bool = False, vs: str = "", dc=None,
             drop_str = f"  (dropped: {dropped})" if dropped else ""
             mod_str = format_modifier(modifier)
             print(f"Rolls: {rolls}{drop_str}")
-            print(f"Kept ({keep_mode}{keep_count}): [{kept_str}]{mod_str} = {result}"
-                  f"{_dc_verdict(result, dc)}")
-        return result
+            suffix = "" if extras else _dc_verdict(result, dc, system, percentile)
+            print(f"Kept ({keep_mode}{keep_count}): [{kept_str}]{mod_str} = {result}{suffix}")
+        return _apply_extras(result, None, silent, vs, dc, system, extras)
 
     result = sum(rolls) + modifier
+    raw = rolls[0] if single_d20 else None
     if not silent:
         if single_d20:
-            raw = rolls[0]
-            flag = d20_verdict(raw, result, vs, dc, system)
+            flag = "" if extras else d20_verdict(raw, result, vs, dc, system)
             mod_str = format_modifier(modifier)
             print(f"Roll: {raw}{mod_str} = {result}{flag}")
         else:
             mod_str = format_modifier(modifier)
-            print(f"Rolls: {rolls}{mod_str} = {result}{_dc_verdict(result, dc)}")
-    return result
+            suffix = "" if extras else _dc_verdict(result, dc, system, percentile)
+            print(f"Rolls: {rolls}{mod_str} = {result}{suffix}")
+    return _apply_extras(result, raw, silent, vs, dc, system, extras, percentile)
 
 
 def _parse_cli(argv: list) -> dict:
     """Split option flags from the notation, which may itself contain spaces."""
-    opts = {"silent": False, "vs": "", "dc": None, "campaign": "", "system": ""}
+    opts = {"silent": False, "vs": "", "dc": None, "campaign": "", "system": "", "effects": ""}
     rest = []
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--silent":
             opts["silent"] = True
-        elif a in ("--vs", "--dc", "-c", "--campaign", "--system"):
+        elif a in ("--vs", "--dc", "-c", "--campaign", "--system", "--effects"):
             if i + 1 >= len(argv):
                 raise SystemExit(f"dice.py: {a} needs a value")
             val = argv[i + 1]
@@ -267,6 +321,8 @@ def _parse_cli(argv: list) -> dict:
                     raise SystemExit(f"dice.py: --dc needs a number, got {val!r}")
             elif a in ("-c", "--campaign"):
                 opts["campaign"] = val
+            elif a == "--effects":
+                opts["effects"] = val
             else:
                 opts["system"] = val
         else:
@@ -283,8 +339,20 @@ if __name__ == "__main__":
         print("Usage: python3 dice.py <notation>  e.g. d20+5  2d6  4d6kh3  d20 adv")
         sys.exit(1)
 
-    system = resolve_system(opts["campaign"], opts["system"])
+    camp = opts["campaign"] or os.environ.get("CAMPAIGN", "")
+    system = resolve_system(camp, opts["system"])
+    extras = []
+    if opts["effects"]:
+        if not camp or not opts["vs"]:
+            print("dice.py: --effects needs -c <campaign> and --vs <roll type>",
+                  file=sys.stderr)
+            sys.exit(2)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import tracker
+        d20_test = parse_notation(opts["notation"])[:2] == (1, 20)
+        extras = tracker.active_modifiers(camp, opts["effects"], opts["vs"], system, d20_test)
+
     result = run(opts["notation"], silent=opts["silent"], vs=opts["vs"],
-                 dc=opts["dc"], system=system)
+                 dc=opts["dc"], system=system, extras=extras)
     if opts["silent"]:
         print(result)

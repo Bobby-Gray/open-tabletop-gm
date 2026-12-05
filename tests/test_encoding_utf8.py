@@ -38,7 +38,6 @@ import ast
 import json
 import pathlib
 import os
-import pytest
 import subprocess
 import sys
 import tempfile
@@ -95,41 +94,20 @@ def test_no_bare_text_mode_open_anywhere():
     )
 
 
-def _argv_can_carry(text: str) -> bool:
-    """Can this interpreter pass `text` to a child process as an argument?
-
-    Python encodes argv with the filesystem encoding. Under a genuine C locale
-    on Linux that is ASCII, and Cyrillic simply cannot cross the boundary —
-    an OS-level constraint, not a defect in this tree. macOS pins the
-    filesystem encoding to UTF-8 regardless of locale, which is why this is
-    invisible on a developer machine and only appears on a Linux runner.
-    """
-    try:
-        text.encode(sys.getfilesystemencoding())
-        return True
-    except (UnicodeEncodeError, LookupError):
-        return False
-
-
-@pytest.mark.skipif(
-    not _argv_can_carry(RU_MONTHS),
-    reason=(
-        "filesystem encoding is "
-        f"{sys.getfilesystemencoding()!r}, which cannot represent Cyrillic in "
-        "argv — the subprocess cannot be launched at all. The STATIC guards in "
-        "this file still run under this locale and are the coverage that "
-        "matters here."
-    ),
-)
-def test_a_russian_calendar_round_trips_with_the_default_encoding_armed():
+def test_a_russian_calendar_round_trips_with_the_default_encoding_armed(tmp_path):
     """The live half.
 
     Drives calendar.py the way the skill does, with Python's default-encoding
     warning promoted to an error. Any bare open() left on this path raises
     rather than quietly returning mojibake.
     """
-    root = Path(tempfile.mkdtemp())
+    root = tmp_path
     env = {
+        **{key: os.environ[key] for key in ("LC_ALL", "LANG", "PYTHONUTF8", "PYTHONCOERCECLOCALE",
+                                             "PYTHONIOENCODING") if key in os.environ},
+        "PYTHONWARNDEFAULTENCODING": "1",
+        "PYTHONWARNINGS": "error::EncodingWarning",
+        "AGY_GM_CAMPAIGN_ROOT": str(root),
         "GM_CAMPAIGN_ROOT": str(root),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
         "HOME": str(root),
@@ -140,13 +118,12 @@ def test_a_russian_calendar_round_trips_with_the_default_encoding_armed():
         "USERPROFILE": os.environ.get("USERPROFILE", str(root)),
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
     }
-    cal = ROOT / "scripts" / "calendar.py"
-    base = [sys.executable, "-X", "warn_default_encoding",
-            "-W", "error::EncodingWarning", str(cal), "-c", "russian-test"]
+    base = [sys.executable, "-B", str(ROOT / "scripts/gm.py"),
+            "scripts/calendar.py", "-c", "russian-test"]
 
     init = subprocess.run(
-        base + ["init", "--date", RU_DATE, "--time", "morning",
-                "--months", RU_MONTHS, "--month-length", "30"],
+        base + ["init", "--date", os.fsdecode(RU_DATE.encode("utf-8")), "--time", "morning",
+                "--months", os.fsdecode(RU_MONTHS.encode("utf-8")), "--month-length", "30"],
         capture_output=True, text=True, env=env, encoding="utf-8",
     )
     assert init.returncode == 0, f"init failed:\n{init.stdout}\n{init.stderr}"

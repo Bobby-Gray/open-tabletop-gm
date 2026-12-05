@@ -12,21 +12,22 @@ Both rounds of static tests passed against a feature no player could see. The
 only check that separates "implemented" from "visible" is rendering the page
 and looking at the DOM, so that is what this does.
 
-Opt-in because it needs a browser and a running display:
+Opt-in because it needs Playwright Chromium and the display dependencies.
+It starts and stops its own local display:
 
     DISPLAY_RENDER_TESTS=1 python3 -m pytest tests/test_badge_render.py
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import subprocess
 import sys
-import time
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PORT = os.environ.get("DISPLAY_PORT", "5001")
 ENABLED = os.environ.get("DISPLAY_RENDER_TESTS") == "1"
 
 try:
@@ -47,27 +48,29 @@ CASES = [
 ]
 
 
-@unittest.skipUnless(ENABLED and HAVE_PW,
-                     "set DISPLAY_RENDER_TESTS=1 with a display running on "
-                     f"port {PORT} (and playwright installed)")
+@unittest.skipUnless(ENABLED and HAVE_PW, "opt in with DISPLAY_RENDER_TESTS=1 and Playwright Chromium")
 class BadgeRenderTests(unittest.TestCase):
-
-    SEND = None          # set by subclass / discovery below
-
     @classmethod
     def setUpClass(cls):
-        cls.send_py = cls.SEND or _discover_send()
-        subprocess.run(["curl", "-s", "-X", "POST",
-                        f"http://127.0.0.1:{PORT}/clear",
-                        "-H", "Content-Type: application/json", "-d", "{}"],
-                       capture_output=True)
-        time.sleep(1)
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        project = pathlib.Path(directory.name)
+        marker = project / ".agents" / "agy-gm-project.json"
+        marker.parent.mkdir()
+        marker.write_text('{"data_root":"data"}', encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("GM_", "AGY_GM_"))}
+        env["AGY_GM_WORKSPACE"] = str(project)
+        lifecycle = [sys.executable, "-B", str(ROOT / "display/lifecycle.py")]
+        subprocess.run(lifecycle + ["start"], cwd=project, env=env, check=True)
+        cls.addClassCleanup(subprocess.run, lifecycle + ["stop"], cwd=project, env=env, check=True)
+        runtime = subprocess.check_output([sys.executable, "-B", str(ROOT / "scripts/paths.py"), "runtime-dir"],
+                                          cwd=project, env=env, encoding="utf-8").strip()
+        instance = json.loads((pathlib.Path(runtime) / "display-instance.json").read_text(encoding="utf-8"))
+        cls.url = f"http://127.0.0.1:{instance['port']}/"
         for args, _ in CASES:
             text, flags = args[0], args[1:]
-            subprocess.run([sys.executable, str(cls.send_py), *flags],
-                           input=text, capture_output=True, text=True,
-                           encoding="utf-8", cwd=str(ROOT))
-            time.sleep(1.2)
+            subprocess.run([sys.executable, "-B", str(ROOT / "display/send.py"), "--verify", *flags],
+                           input=text, capture_output=True, encoding="utf-8", cwd=project, env=env, check=True)
 
     def test_every_block_kind_renders_its_badge(self):
         with sync_playwright() as p:
@@ -75,8 +78,9 @@ class BadgeRenderTests(unittest.TestCase):
             pg = b.new_page(viewport={"width": 1440, "height": 900})
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
-            pg.goto(f"http://127.0.0.1:{PORT}/", wait_until="domcontentloaded")
-            pg.wait_for_timeout(11000)
+            pg.goto(self.url, wait_until="domcontentloaded")
+            pg.wait_for_function("n => document.querySelectorAll('#text-content .block-badge').length >= n",
+                                 arg=len(CASES), timeout=20000)
             rows = pg.evaluate("""() =>
               [...document.querySelectorAll('#text-content > div')].map(el => ({
                 cls: (el.className||'').split(' ')[0],
@@ -103,14 +107,6 @@ class BadgeRenderTests(unittest.TestCase):
                 r["width"], 0,
                 f"{r['cls']} badge has zero width — created but not styled",
             )
-
-
-def _discover_send() -> pathlib.Path:
-    for rel in ("display/send.py", "skills/dnd/display/send.py"):
-        p = ROOT / rel
-        if p.exists():
-            return p
-    raise AssertionError("send.py not found")
 
 
 if __name__ == "__main__":

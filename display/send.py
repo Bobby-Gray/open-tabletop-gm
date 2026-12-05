@@ -65,14 +65,17 @@ import time
 import urllib.request
 
 _DIR        = pathlib.Path(__file__).parent
-_SCHEME_FILE = _DIR / ".scheme"
-_SCHEME = _SCHEME_FILE.read_text(encoding="utf-8").strip() if _SCHEME_FILE.exists() else "http"
-BASE_URL    = f"{_SCHEME}://localhost:5001"
+if str(_DIR) not in sys.path:
+    sys.path.insert(0, str(_DIR))
+sys.dont_write_bytecode = True
+from runtime_paths import client_connection, rt
+BASE_URL, INSTANCE_ID = client_connection()
+_SCHEME = BASE_URL.split(":", 1)[0]
 FLASK_URL   = f"{BASE_URL}/chunk"
 STATS_URL   = f"{BASE_URL}/stats"
 HEALTH_URL  = f"{BASE_URL}/health"
 DICE_REQ_URL = f"{BASE_URL}/dice-request"
-TOKEN_FILE  = str(_DIR / ".token")
+TOKEN_FILE  = rt(".token")
 TIMEOUT     = 8.0
 RETRIES     = 1                # one retry on timeout/connection error
 CHUNK_LIMIT = 3500             # paragraph-split text bodies above this many chars
@@ -113,7 +116,7 @@ def _post(url: str, data: bytes, token: str) -> bool:
     offline is the only "expected" failure mode; everything else is logged so
     transient timeouts / dropped sends do not silently lose narration.
     """
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-GM-Instance": INSTANCE_ID}
     if token:
         headers["X-DND-Token"] = token
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
@@ -169,7 +172,7 @@ def _validate_payload(payload: dict, endpoint: str) -> "list[str]":
     if endpoint == "chunk":
         text = payload.get("text", "")
         has_text = bool(text and str(text).strip())
-        has_award = bool(payload.get("milestone_award") or payload.get("milestone_spend"))
+        has_award = bool(payload.get("milestone_award") or payload.get("milestone_spend") or payload.get("xp_award"))
         if not has_text and not has_award and not payload.get("campaign"):
             issues.append("chunk payload has no text, no award flag, and no campaign tag")
         content_tags = [k for k in ("player", "npc", "dice", "tutor", "action") if payload.get(k)]
@@ -187,7 +190,7 @@ def _verify_health() -> "dict | None":
     Used by --verify to confirm the display saw the send. The /health endpoint
     returns counts for tail buffer, text log, current campaign, etc.
     """
-    headers = {}
+    headers = {"X-GM-Instance": INSTANCE_ID}
     token = _read_token()
     if token:
         headers["X-DND-Token"] = token
@@ -428,6 +431,8 @@ def main() -> None:
         help="Start a timed effect: NAME:SPELL:DURATION (10r/60m/8h/indef) optionally :conc")
     parser.add_argument("--effect-end", action="append", metavar="NAME:SPELL",
         help="End a timed effect: NAME:SPELL (narrative end — broken, dispelled, player drops)")
+    parser.add_argument("--expected-campaign", metavar="NAME",
+                        help="Deliver tutor text only while this campaign is registered")
     parser.add_argument("--set-campaign", metavar="NAME",
         help="Register the active campaign with the display server (call at /gm load)")
     parser.add_argument("--milestone-award", metavar="NAME",
@@ -440,6 +445,8 @@ def main() -> None:
     parser.add_argument("--milestone-label", metavar="TEXT",
         help='Optional label for the milestone type (default: "Milestone"). '
              'Use the system-specific name: "Inspiration", "Bennie", "Hero Point", "Fate Point", etc.')
+    parser.add_argument("--xp-award", metavar="JSON",
+        help='Send an XP award banner JSON payload (names, xp, reason, total)')
 
     # ── Diagnostics ───────────────────────────────────────────────────────────
     parser.add_argument("--verify", action="store_true",
@@ -447,6 +454,8 @@ def main() -> None:
              "Surfaces a clear stderr line on mismatch — use during dev/debug.")
 
     args = parser.parse_args()
+    if args.expected_campaign and (not args.tutor or args.set_campaign or _build_stats_payload(args)):
+        parser.error("--expected-campaign requires a tutor text delivery")
 
     # Three categories of flags drive whether to read stdin:
     #   1. Content flags (--player/--npc/--dice/--tutor/--action): body REQUIRED.
@@ -484,7 +493,7 @@ def main() -> None:
         _token = _read_token()
 
         # Direct urllib call (rather than _post) because we need the JSON response body.
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "X-GM-Instance": INSTANCE_ID}
         if _token: headers["X-DND-Token"] = _token
         try:
             req = urllib.request.Request(
@@ -511,7 +520,7 @@ def main() -> None:
                       file=sys.stderr)
             else:
                 status_url = f"{DICE_REQ_URL}/{request_id}"
-                poll_headers = {"X-DND-Token": _token} if _token else {}
+                poll_headers = {"X-DND-Token": _token, "X-GM-Instance": INSTANCE_ID}
                 deadline = time.time() + max(1, args.wait_timeout)
                 last_pending: list = list(pending)
                 print(f"send.py: waiting for rolls from: {', '.join(pending)}", file=sys.stderr)
@@ -520,6 +529,12 @@ def main() -> None:
                         sreq = urllib.request.Request(status_url, headers=poll_headers, method="GET")
                         s = urllib.request.urlopen(sreq, timeout=TIMEOUT, context=_SSL_CTX)
                         st = json.loads(s.read().decode("utf-8") or "{}")
+                    except urllib.error.HTTPError as e:
+                        if e.code in (403, 404, 409):
+                            print(f"send.py: dice request is no longer available (HTTP {e.code})", file=sys.stderr)
+                            sys.exit(2)
+                        time.sleep(1.0)
+                        continue
                     except Exception as e:
                         print(f"send.py: poll error ({e}) — retrying", file=sys.stderr)
                         time.sleep(1.0)
@@ -541,7 +556,7 @@ def main() -> None:
         # Note: otgm has milestone-* but not the inspiration/xp-award flags from
         # the dnd-skill side, so we check only the flags that exist here.
         _other = (args.player or args.npc or args.dice or args.tutor or args.action
-                  or args.milestone_award or args.milestone_spend or args.verify)
+                  or args.milestone_award or args.milestone_spend or args.xp_award or args.verify)
         if not _other:
             return
 
@@ -582,10 +597,27 @@ def main() -> None:
         name = args.milestone_spend.strip()
         label = (args.milestone_label or "Milestone").strip()
         spend_body: dict = {"milestone_spend": name, "text": name, "label": label}
-        _post(FLASK_URL, json.dumps(spend_body).encode(), token)
+        _post(FLASK_URL, json.dumps(spend_body).encode("utf-8"), token)
         _post(STATS_URL, json.dumps({
             "players": [{"name": name, "_milestone_dec": label}]
-        }).encode(), token)
+        }).encode("utf-8"), token)
+
+    # ── XP award banner ──────────────────────────────────────────────────────
+    if args.xp_award:
+        try:
+            xp_data = json.loads(args.xp_award)
+        except json.JSONDecodeError as e:
+            print(f"Invalid xp-award JSON: {e}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(xp_data, dict):
+            print("Invalid xp-award JSON: expected JSON object", file=sys.stderr)
+            sys.exit(1)
+        if "summary" not in xp_data:
+            names = ", ".join(str(n) for n in (xp_data.get("names") or []))
+            amt = xp_data.get("xp", 0)
+            rsn = xp_data.get("reason", "")
+            xp_data["summary"] = f"{names} — {amt} XP" + (f" ({rsn})" if rsn else "")
+        _post(FLASK_URL, json.dumps({"xp_award": xp_data, "text": xp_data["summary"]}).encode("utf-8"), token)
 
     # ── Pre-flight integrity check ────────────────────────────────────────────
     # If a content flag is set but no text arrived on stdin, that's almost
@@ -635,6 +667,8 @@ def main() -> None:
         chunks = _split_paragraphs(text)
         for chunk in chunks:
             payload = {"text": chunk}
+            if args.expected_campaign:
+                payload["expected_campaign"] = args.expected_campaign
             if args.action:
                 payload["action"] = args.action
             elif args.player:

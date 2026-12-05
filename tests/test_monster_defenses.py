@@ -23,13 +23,13 @@ import pathlib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DATA = ROOT / "systems" / "dnd5e" / "data" / "dnd5e_srd.json"
 
 _spec = importlib.util.spec_from_file_location(
     "build_srd", ROOT / "systems" / "dnd5e" / "build_srd.py"
 )
 build_srd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_srd)
+DATA = build_srd.dataset_path("2014")
 
 #: Shaped exactly like an upstream record: damage_* are plain strings,
 #: condition_immunities are {index,name,url} objects. They need different

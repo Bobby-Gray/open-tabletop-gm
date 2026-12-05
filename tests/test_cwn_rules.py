@@ -209,7 +209,11 @@ class CwnCampaignResolutionTests(unittest.TestCase):
         self._d.cleanup()
 
     def _run(self, script, *args):
-        env = dict(os.environ, GM_CAMPAIGN_ROOT=str(self.root))
+        env = dict(
+            os.environ,
+            AGY_GM_CAMPAIGN_ROOT=str(self.root),
+            GM_CAMPAIGN_ROOT=str(self.root),
+        )
         return subprocess.run([sys.executable, str(SCRIPTS / script), *args],
                               capture_output=True, text=True, encoding="utf-8", env=env)
 

@@ -48,6 +48,8 @@ class ClashTests(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
         self._env = os.environ.get("GM_CAMPAIGN_ROOT")
+        self._agy_env = os.environ.get("AGY_GM_CAMPAIGN_ROOT")
+        os.environ["AGY_GM_CAMPAIGN_ROOT"] = self._d.name
         os.environ["GM_CAMPAIGN_ROOT"] = self._d.name
         reg.add("Mira Voss", "pc", "tide", 1)
         reg.add("Ярослав Мудрый", "pc", "steppe", 1)
@@ -58,6 +60,10 @@ class ClashTests(unittest.TestCase):
             os.environ.pop("GM_CAMPAIGN_ROOT", None)
         else:
             os.environ["GM_CAMPAIGN_ROOT"] = self._env
+        if self._agy_env is None:
+            os.environ.pop("AGY_GM_CAMPAIGN_ROOT", None)
+        else:
+            os.environ["AGY_GM_CAMPAIGN_ROOT"] = self._agy_env
         self._d.cleanup()
 
     def test_an_npc_sharing_a_pcs_first_name_is_flagged(self):

@@ -109,7 +109,11 @@ class SceneKeywordTests(unittest.TestCase):
         import importlib.util
         import os
         import tempfile
-        os.environ.setdefault("GM_CAMPAIGN_ROOT", tempfile.mkdtemp())
+        cls._tmp_td = tempfile.TemporaryDirectory()
+        cls._saved_env = {k: os.environ.get(k) for k in ("AGY_GM_CAMPAIGN_ROOT", "GM_CAMPAIGN_ROOT", "AGY_GM_RUNTIME_DIR")}
+        os.environ["AGY_GM_CAMPAIGN_ROOT"] = cls._tmp_td.name
+        os.environ["GM_CAMPAIGN_ROOT"] = cls._tmp_td.name
+        os.environ["AGY_GM_RUNTIME_DIR"] = cls._tmp_td.name + "/.runtime"
         sys.path.insert(0, str(ROOT / "display"))
         spec = importlib.util.spec_from_file_location(
             "gmapp", ROOT / "display" / "gm-display-app.py")
@@ -118,6 +122,16 @@ class SceneKeywordTests(unittest.TestCase):
             spec.loader.exec_module(cls.m)
         except Exception as exc:                      # flask/deps absent
             raise unittest.SkipTest(f"display app not importable: {exc}")
+
+    @classmethod
+    def tearDownClass(cls):
+        import os
+        for k, v in cls._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        cls._tmp_td.cleanup()
 
     def _detect(self, text, current=None):
         self.m._scene_buffer = []

@@ -1,4 +1,4 @@
-# Contributing to open-tabletop-gm
+# Contributing to agy-tabletop-gm
 
 Thanks for your interest in contributing — pull requests are welcome. A few practical notes below.
 
@@ -11,9 +11,8 @@ You retain copyright on your own contributions. AGPL-3.0-or-later applies forwar
 ## What's most useful to contribute
 
 - **New system modules** under `systems/<system>/` — see [SYSTEM-PORTING.md](SYSTEM-PORTING.md) for the contract and conventions. New game-system support is the highest-value contribution to this project
-- **Bug fixes** on routing, display companion, scripts, or LLM-probe tooling
-- **LLM probe results** for models not currently covered in [docs/LLM-GUIDE.md](docs/LLM-GUIDE.md) — especially local / open-weight models on common hardware tiers
-- **Local-model compatibility improvements** — anything that helps smaller / local models work better with the agent loop
+- **Bug fixes & enhancements** on progressive loading, Gemini 4 tier routing, Antigravity hooks/agents, display companion, or deterministic Python tooling
+- **System-agnostic tooling improvements** — anything that makes multi-system tabletop play smoother across Antigravity sessions
 
 ## Process
 

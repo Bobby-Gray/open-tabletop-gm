@@ -1,116 +1,114 @@
-"""
-update_skill.py — check for and apply updates to the open-tabletop-gm skill from origin/main.
+"""Check or update the installed copy, or fast-forward its linked checkout."""
+from __future__ import annotations
 
-Usage:
-    python3 update_skill.py            # check, show diff, prompt to pull
-    python3 update_skill.py --check    # check only, no pull
-    python3 update_skill.py --yes      # pull without prompting
-
-Refuses to update if the working tree is dirty (protects local patches), and
-uses --ff-only so it never silently merges divergent history.
-
-Skill location is auto-detected as the parent of this script's directory —
-wherever the user cloned the repo. No fixed install path is assumed.
-"""
 import argparse
-import pathlib
+from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 
-SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+import install_agy as installer
 
-
-def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(SKILL_DIR), *args],
-        capture_output=True, text=True, check=check, encoding="utf-8",
-    )
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def _read_local_version() -> str:
-    f = SKILL_DIR / "VERSION"
-    if not f.exists():
-        return "(no VERSION file — pre-versioning baseline)"
-    return f.read_text(encoding="utf-8").strip()
+def git(directory: Path, *args: str) -> str:
+    result = subprocess.run(["git", "-C", str(directory), *args], capture_output=True,
+                            text=True, encoding="utf-8")
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"git {args[0]} returned {result.returncode}")
+    return result.stdout.strip()
 
 
-def _read_remote_version(branch: str) -> str:
-    """Read VERSION from origin/<branch> without checking it out."""
-    r = git("show", f"origin/{branch}:VERSION", check=False)
-    if r.returncode == 0:
-        return r.stdout.strip()
-    return "(no VERSION on remote)"
-
-
-def main() -> int:
-    p = argparse.ArgumentParser()
-    p.add_argument("--check", action="store_true", help="check only, do not pull")
-    p.add_argument("--yes", action="store_true", help="pull without prompting")
-    args = p.parse_args()
-
-    if not (SKILL_DIR / ".git").exists():
-        print(f"Skill at {SKILL_DIR} is not a git checkout.", file=sys.stderr)
-        print(
-            "Reinstall via: git clone https://github.com/Bobby-Gray/open-tabletop-gm",
-            file=sys.stderr,
-        )
-        return 2
-
-    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    local_ver = _read_local_version()
-    print(f"Skill location: {SKILL_DIR}  (branch: {branch}, version: {local_ver})")
-
-    dirty = git("status", "--porcelain").stdout.strip()
-    if dirty:
-        print("Local changes detected — refusing to update:", file=sys.stderr)
-        print(dirty, file=sys.stderr)
-        print("\nCommit, stash, or discard your changes and re-run.", file=sys.stderr)
-        return 3
-
-    git("fetch", "--quiet", "origin", branch)
-    local = git("rev-parse", "HEAD").stdout.strip()
-    remote = git("rev-parse", f"origin/{branch}").stdout.strip()
-
-    if local == remote:
-        print(f"Up to date with origin/{branch} ({local[:7]}).")
-        return 0
-
-    behind = git("rev-list", "--count", f"HEAD..origin/{branch}").stdout.strip()
-    log = git("log", "--oneline", f"HEAD..origin/{branch}").stdout.strip()
-    remote_ver = _read_remote_version(branch)
-    print(f"Local:  {local[:7]}  (version {local_ver})")
-    print(f"Remote: {remote[:7]}  (version {remote_ver})")
-    print(f"\n{behind} commits behind origin/{branch}:")
-    print(log)
-    if local_ver != remote_ver and not local_ver.startswith("("):
-        print(f"\nVersion change: {local_ver} → {remote_ver}  "
-              f"(see CHANGELOG.md after update for details)")
-
+def confirm(args: argparse.Namespace) -> bool:
     if args.check:
+        return False
+    if args.yes:
+        return True
+    try:
+        return input("Apply update? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def version(root: Path) -> tuple[int, ...]:
+    raw = (root / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", raw):
+        raise ValueError(f"Invalid release version: {raw!r}")
+    return tuple(map(int, raw.split(".")))
+
+
+def update_checkout(args: argparse.Namespace) -> int:
+    branch = git(ROOT, "symbolic-ref", "--short", "HEAD")
+    if not args.check and git(ROOT, "status", "--porcelain"):
+        print("Local changes in the linked checkout. Preserve those changes before updating.", file=sys.stderr)
+        return 3
+    print(f"Linked checkout: {ROOT}, branch {branch}, origin {git(ROOT, 'remote', 'get-url', 'origin')}")
+    git(ROOT, "fetch", "--quiet", "origin", branch)
+    remote = "FETCH_HEAD"
+    behind = int(git(ROOT, "rev-list", "--count", f"HEAD..{remote}"))
+    if not behind:
+        print("Up to date.")
         return 0
-
-    if not args.yes:
-        try:
-            answer = input("\nPull now? (y/N) ").strip().lower()
-        except EOFError:
-            answer = ""
-        if answer not in {"y", "yes"}:
-            print("Skipped.")
-            return 0
-
-    pull = git("pull", "--ff-only", "origin", branch, check=False)
-    sys.stdout.write(pull.stdout)
-    sys.stderr.write(pull.stderr)
-    if pull.returncode != 0:
-        print(
-            "\nFast-forward failed — resolve manually with git in the skill directory.",
-            file=sys.stderr,
-        )
-        return pull.returncode
-
-    print(f"\nUpdated to {remote[:7]}. Restart your GM session to load new skill files.")
+    print(git(ROOT, "log", "--oneline", f"HEAD..{remote}"))
+    if confirm(args):
+        print(git(ROOT, "merge", "--ff-only", remote))
+        print("Start a new AGY session to load the update.")
     return 0
 
 
+def update_copy(args: argparse.Namespace) -> int:
+    info = installer.read_json(ROOT / installer.RELEASE)
+    mode = info["mode"]
+    root = ROOT.parents[1]
+    if (info.get("name") != installer.PLUGIN_NAME or mode not in ("plugin", "skill")
+            or installer.target_path(root, mode).resolve() != ROOT):
+        raise ValueError("Run /gm update from the installed plugin or standalone skill")
+    owner = installer.ownership(root, mode)
+    print(f"Installed {owner['kind']} at {ROOT}, version {info['version']}, source {info['repository']}")
+    with tempfile.TemporaryDirectory(prefix="agy-gm-update-") as tmp:
+        source = args.source.expanduser().resolve() if args.source else Path(tmp) / "source"
+        if not args.source:
+            # Fetch into a disposable checkout, never mutate a live installation with Git.
+            git(Path(tmp), "clone", "--quiet", "--depth", "1", "--", info["repository"], str(source))
+        installed = version(ROOT)
+        offered = version(source)
+        if offered <= installed:
+            print(f"No newer release (source version {'.'.join(map(str, offered))}).")
+            return 0
+        candidate = Path(tmp) / "validated"
+        candidate.mkdir()
+        proposed = installer.build_release(source, candidate)
+        installer._host_validate(candidate)
+        print(f"Available version: {proposed['version']}")
+        if confirm(args):
+            installer.deploy(candidate, root, mode, owner["kind"])
+            print("Update installed. Start a new AGY session to load it.")
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true")
+    action.add_argument("--yes", action="store_true")
+    parser.add_argument("--source", type=Path, help="Check a local release/source directory for a copied installation")
+    args = parser.parse_args(argv)
+    try:
+        print(f"Current version: {(ROOT / 'VERSION').read_text(encoding='utf-8').strip()}")
+        if (ROOT / ".git").exists():
+            if args.source:
+                raise ValueError("Linked checkouts update from their Git origin")
+            return update_checkout(args)
+        if (ROOT / installer.RELEASE).is_file():
+            return update_copy(args)
+        raise ValueError(f"Missing release receipt. Use the installer from {installer.REPOSITORY}.")
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.CalledProcessError) as exc:
+        print(f"Update failed: {exc}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

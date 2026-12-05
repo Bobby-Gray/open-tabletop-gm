@@ -32,14 +32,14 @@ import sys
 from pathlib import Path
 
 
-def _resolve_campaign_root() -> Path:
-    """Mirror scripts/paths.py logic without importing the skill (this script
-    is self-contained so the SKILL-commands.md backstop can run even when
-    /gm is dead)."""
-    env = os.environ.get("GM_CAMPAIGN_ROOT")
-    if env:
-        return Path(env).expanduser() / "campaigns"
-    return Path.home() / "open-tabletop-gm" / "campaigns"
+def _resolve_campaign_dir(name: str) -> Path:
+    """Resolve campaign dir via scripts/paths.py (respects project mode & env)."""
+    scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import paths as _paths
+
+    return Path(_paths.find_campaign(name))
 
 
 def main() -> int:
@@ -75,7 +75,7 @@ def main() -> int:
 
     cleaned = cleaned[-30:]  # match the display deque's maxlen
 
-    target_dir = _resolve_campaign_root() / args.campaign
+    target_dir = _resolve_campaign_dir(args.campaign)
     if not target_dir.exists():
         print(f"write_canonical_tail: campaign dir not found: {target_dir}", file=sys.stderr)
         return 1

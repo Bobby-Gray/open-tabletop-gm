@@ -11,75 +11,76 @@ Usage:
     python3 sync_srd.py --force    # always rebuild regardless of SHAs
 """
 
+import argparse
 import json
 import os
-import pathlib
+import re
 import subprocess
 import sys
-import urllib.request
 
-DATA_DIR = str(pathlib.Path(__file__).parent / "data")
-OUT_FILE = os.path.join(DATA_DIR, "dnd5e_srd.json")
+from srd_cache import dataset_path, edition, github_sha as _latest_sha
 BUILD_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build_srd.py")
 
 APIS = {
-    "5e-bits":    "https://api.github.com/repos/5e-bits/5e-database/commits/main?per_page=1",
-    "foundryvtt": "https://api.github.com/repos/foundryvtt/dnd5e/commits/master?per_page=1",
+    "5e-bits":    "https://api.github.com/repos/5e-bits/5e-database/commits/main",
+    "foundryvtt": "https://api.github.com/repos/foundryvtt/dnd5e/commits/master",
 }
 
 
-def _latest_sha(url: str) -> str:
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "dnd-skill-sync/1.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read())
-        if isinstance(data, list) and data:
-            return data[0].get("sha", "")
-    except Exception as e:
-        print(f"  warn: could not reach {url}: {e}")
-    return ""
-
-
-def _stored_meta() -> dict:
-    if not os.path.exists(OUT_FILE):
+def _stored_meta(ruleset) -> dict:
+    path = dataset_path(ruleset)
+    if not path.is_file():
         return {}
     try:
-        with open(OUT_FILE, encoding="utf-8") as f:
-            return json.load(f).get("_meta", {})
-    except Exception:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
         return {}
+    meta = data.get("_meta") if isinstance(data, dict) else None
+    return meta if isinstance(meta, dict) else {}
 
 
 def main() -> None:
-    args  = sys.argv[1:]
-    check_only = "--check" in args
-    force      = "--force" in args
-
-    meta    = _stored_meta()
-    sources = meta.get("sources", {})
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("-c", "--campaign")
+    parser.add_argument("--ruleset", choices=("2014", "2024"))
+    args = parser.parse_args()
+    try:
+        ruleset = edition(args.campaign, args.ruleset)
+    except ValueError as e:
+        parser.error(str(e))
+    meta = _stored_meta(ruleset)
+    sources = meta.get("sources")
+    if not isinstance(sources, dict):
+        sources = {}
 
     if not meta:
         print("Dataset not found — will build from scratch.")
         stale = True
-    elif force:
+    elif args.force:
         print("--force: rebuilding regardless of upstream state.")
         stale = True
     else:
         print(f"Checking upstream sources…")
         stale = False
         for src, api_url in APIS.items():
-            stored_sha  = sources.get(src, {}).get("sha", "")
-            current_sha = _latest_sha(api_url)
-            if not current_sha:
-                print(f"  {src:<12}  could not fetch — skipping")
-                continue
-            if stored_sha and current_sha.startswith(stored_sha[:12]) or stored_sha == current_sha:
+            source = sources.get(src)
+            stored_sha = source.get("sha") if isinstance(source, dict) else None
+            if not isinstance(stored_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", stored_sha):
+                stored_sha = "missing or invalid"
+            try:
+                current_sha = _latest_sha(api_url)
+            except (OSError, ValueError) as e:
+                sys.exit(f"Could not check {src}: {e}. Existing D&D {ruleset} cache retained.")
+            if stored_sha == current_sha:
                 print(f"  {src:<12}  up to date  (sha {current_sha[:12]}…)")
             else:
-                print(f"  {src:<12}  NEW COMMITS  stored={stored_sha[:12]}…  upstream={current_sha[:12]}…")
+                print(f"  {src:<12}  update needed  stored={stored_sha}  upstream={current_sha}")
                 stale = True
 
-    if check_only:
+    if args.check:
         print()
         print("Stale." if stale else "Up to date. No rebuild needed.")
         return
@@ -92,7 +93,7 @@ def main() -> None:
 
     print("\nRebuilding dataset…")
     result = subprocess.run(
-        [sys.executable, BUILD_PY],
+        [sys.executable, "-B", BUILD_PY, "--ruleset", ruleset],
         check=False,
     )
     if result.returncode == 0:

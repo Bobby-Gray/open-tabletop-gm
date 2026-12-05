@@ -22,9 +22,7 @@ import pathlib
 import argparse
 import re
 
-from paths import campaigns_dir as _campaigns_dir
-
-CAMPAIGNS_DIR = str(_campaigns_dir())
+from paths import find_campaign
 
 FILE_MAP = {
     "state":   "state.md",
@@ -101,7 +99,7 @@ def main():
     parser.add_argument("-C", "--context", type=int, default=3, help="Context lines around match (default 3)")
     args = parser.parse_args()
 
-    campaign_dir = os.path.join(CAMPAIGNS_DIR, args.campaign)
+    campaign_dir = str(find_campaign(args.campaign))
     if not os.path.isdir(campaign_dir):
         print(f"ERROR: Campaign directory not found: {campaign_dir}")
         sys.exit(1)

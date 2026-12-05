@@ -23,8 +23,12 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 DISPLAY_DIR = os.path.dirname(os.path.abspath(__file__))
-CERT_FILE   = os.path.join(DISPLAY_DIR, "cert.pem")
-KEY_FILE    = os.path.join(DISPLAY_DIR, "key.pem")
+if DISPLAY_DIR not in sys.path:
+    sys.path.insert(0, DISPLAY_DIR)
+from runtime_paths import RT, rt
+
+CERT_FILE   = rt("cert.pem")
+KEY_FILE    = rt("key.pem")
 
 
 def _lan_ip() -> Optional[str]:
@@ -143,8 +147,8 @@ def _generate_cert_openssl(lan_ip: Optional[str]) -> None:
 def main() -> None:
     lan_ip = _lan_ip()
 
-    print("DnD Display — TLS cert setup")
-    print(f"  Output dir : {DISPLAY_DIR}")
+    print("AGY Tabletop GM Display — TLS cert setup")
+    print(f"  Output dir : {RT}")
     print(f"  LAN IP     : {lan_ip or '(not detected — localhost only)'}")
     print()
 
@@ -152,7 +156,6 @@ def main() -> None:
         ans = input("cert.pem + key.pem already exist. Regenerate? [y/N] ").strip().lower()
         if ans != "y":
             print("Keeping existing certs.")
-            _print_urls(lan_ip)
             return
 
     print("Generating 4096-bit RSA cert (may take a few seconds)…")
@@ -166,20 +169,8 @@ def main() -> None:
     print(f"  cert.pem → {CERT_FILE}")
     print(f"  key.pem  → {KEY_FILE}")
     print()
-    _print_urls(lan_ip)
-    print()
-    print("Restart the display to apply:")
-    print(f"  pkill -9 -f gm-display-app.py ; bash {DISPLAY_DIR}/start-display.sh")
-
-
-def _print_urls(lan_ip: Optional[str]) -> None:
-    print("Access URLs (after restart):")
-    print("  Localhost : https://localhost:5001")
-    if lan_ip:
-        print(f"  LAN       : https://{lan_ip}:5001")
-    print()
-    print("Phone/tablet: open the LAN URL, accept the browser security warning")
-    print("(one-time — tap Advanced → Proceed).")
+    print("Restart the workspace display with TLS to print its assigned access and certificate URLs:")
+    print(f'  bash "{DISPLAY_DIR}/start-display.sh" restart --lan --tls')
 
 
 if __name__ == "__main__":

@@ -41,7 +41,10 @@ class GraphSubcommandTests(unittest.TestCase):
         # paths.py expects campaigns at $GM_CAMPAIGN_ROOT/campaigns/<name>/.
         # Unique campaign name guarantees no collision with the user's real
         # ~/.claude/dnd/campaigns/ legacy fallback path.
-        self.env = {"GM_CAMPAIGN_ROOT": str(self.root)}
+        self.env = {
+            "AGY_GM_CAMPAIGN_ROOT": str(self.root),
+            "GM_CAMPAIGN_ROOT": str(self.root),
+        }
         self.campaign = f"unittest-graph-{os.getpid()}"
         self.camp_dir = self.root / "campaigns" / self.campaign
         self.camp_dir.mkdir(parents=True)

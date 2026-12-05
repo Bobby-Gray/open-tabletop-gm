@@ -97,7 +97,11 @@ DIFF_IDX: dict[str, int] = {"easy": 0, "medium": 1, "hard": 2, "deadly": 3}
 # ── Path resolution ───────────────────────────────────────────────────────────
 # Script lives at <skill-base>/systems/dnd5e/xp.py
 _SKILL_BASE   = pathlib.Path(__file__).parent.parent.parent
-CAMPAIGNS_DIR = pathlib.Path("~/open-tabletop-gm/campaigns").expanduser()
+_SCRIPTS_DIR  = _SKILL_BASE / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+from paths import child_env, find_campaign
+
 DISPLAY_SCRIPT = _SKILL_BASE / "display" / "push_stats.py"
 
 
@@ -171,7 +175,7 @@ def _next_level_xp(level: int) -> int:
 # ── Character file I/O ────────────────────────────────────────────────────────
 
 def _find_char_path(campaign: str, name: str) -> pathlib.Path:
-    char_dir = CAMPAIGNS_DIR / campaign / "characters"
+    char_dir = find_campaign(campaign) / "characters"
     exact = char_dir / f"{name.lower()}.md"
     if exact.exists():
         return exact
@@ -235,7 +239,7 @@ def _push_display(name: str, new_xp: int, current_level: int) -> None:
     subprocess.run(
         [sys.executable, str(DISPLAY_SCRIPT),
          "--player", name, "--xp", str(new_xp), str(_next_level_xp(current_level))],
-        capture_output=True,
+        capture_output=True, env=child_env(),
     )
 
 
@@ -285,7 +289,7 @@ LEDGER_NAME = "xp-ledger.jsonl"
 
 
 def _ledger_path(campaign: str) -> pathlib.Path:
-    return CAMPAIGNS_DIR / campaign / LEDGER_NAME
+    return find_campaign(campaign) / LEDGER_NAME
 
 
 def _record_award(campaign: str, entries: list, note: str) -> None:

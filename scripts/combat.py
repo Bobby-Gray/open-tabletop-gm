@@ -44,6 +44,8 @@ Example:
 """
 
 import json
+import os
+import pathlib
 import re
 import secrets
 import sys
@@ -53,6 +55,18 @@ try:
 except ImportError:              # imported from outside scripts/
     def resolve_system(campaign="", override="", default="dnd5e"):
         return (override or default).strip().lower()
+
+_MASTER_DIR = pathlib.Path(__file__).resolve().parent.parent / "systems" / "dnd5e"
+if str(_MASTER_DIR) not in sys.path:
+    sys.path.insert(0, str(_MASTER_DIR))
+try:
+    from mastery import MASTERY_PROPERTIES, apply_mastery, list_masteries
+except ImportError:
+    MASTERY_PROPERTIES = {}
+    def apply_mastery(*args, **kwargs):
+        raise CombatError("systems/dnd5e/mastery.py not available")
+    def list_masteries():
+        return "systems/dnd5e/mastery.py not available"
 
 try:
     from dice import pf2e_degree, PF2E_DEGREES
@@ -146,12 +160,21 @@ def _init_stat(c: dict, rules: dict) -> tuple:
     return c.get(rules["stat"], 0), rules["label"]
 
 
-def initiative_order(combatants: list[dict], system: str = "dnd5e") -> list[dict]:
+def initiative_order(combatants: list[dict], system: str = "dnd5e", campaign: str = "") -> list[dict]:
     """Order combatants by the system's initiative rule, first to act first."""
     rules = _rules(system)
     for c in combatants:
         value, label = _init_stat(c, rules)
-        if rules["die"]:
+        if system == "dnd5e" and campaign:
+            import tracker
+            mods = tracker.active_modifiers(campaign, c["name"], "check", system)
+            raw, disadvantage, total, details = _d20_with_modifiers(mods)
+            c["initiative_roll"] = raw
+            c["initiative"] = raw + value + total
+            if mods:
+                c["initiative_effects"] = details
+                c["initiative_disadvantage"] = disadvantage
+        elif rules["die"]:
             raw = _d(rules["die"])
             c["initiative_roll"] = raw
             c["initiative"] = raw + value
@@ -160,8 +183,8 @@ def initiative_order(combatants: list[dict], system: str = "dnd5e") -> list[dict
             c["initiative"] = value
         if label:
             c["initiative_label"] = label
-        c["conditions"] = []
-        c["temp_hp"] = 0
+        c.setdefault("conditions", [])
+        c.setdefault("temp_hp", 0)
 
     ties = rules["ties"]
     if ties == "stat":
@@ -182,6 +205,10 @@ def format_initiative_line(c: dict, system: str = "dnd5e") -> str:
     if not rules["die"]:
         lead = f"{label} " if label else ""
         return f"  {c['name']}: {lead}{c['initiative']}"
+    if "initiative_effects" in c:
+        rolls = f"d20({c['initiative_roll']})" + (" with disadvantage" if c["initiative_disadvantage"] else "")
+        effects = "".join(f" {m['label']}({m['total']:+d})" for m in c["initiative_effects"])
+        return f"  {c['name']}: {rolls} + {c.get('dex_mod', 0)} DEX{effects} = {c['initiative']}"
     mod = c["initiative"] - c["initiative_roll"]
     if not label:
         # The pre-table D&D 5e line, unchanged.
@@ -205,15 +232,56 @@ def print_tracker(combatants: list[dict], round_num: int = 1):
 
 # ── Per-system attack resolution ──────────────────────────────────────────────
 
-def resolve_attack(atk_bonus: int, target_ac: int, dmg_notation: str, is_crit: bool = False) -> dict:
-    """D&D 5e: a natural 20 always hits and crits, a natural 1 always misses.
+def _roll_mod(value: str, double_dice: bool = False) -> "tuple[int, list[int]]":
+    """Roll a tracked modifier such as '+1d4', '-1d4' or '+2'."""
+    m = re.match(r'^([+-]?)(?:(\d*)d(\d+)|(\d+))$', str(value).strip().lower())
+    if not m:
+        raise CombatError(f"bad modifier: {value!r}")
+    sign = -1 if m.group(1) == "-" else 1
+    if m.group(3):
+        n = int(m.group(2) or 1) * (2 if double_dice else 1)
+        rolls = [_d(int(m.group(3))) for _ in range(n)]
+        return sign * sum(rolls), rolls
+    return sign * int(m.group(4)), []
 
-    `is_crit` makes any hit a critical hit — the rule for an attack on a
-    paralysed or unconscious target from within 5 feet. It cannot turn a miss
-    into a hit.
-    """
+
+def _apply_attack_mods(attack_mods) -> "tuple[int, list[dict]]":
+    mod_total = 0
+    mod_rolls = []
+    for label, value in attack_mods or []:
+        v, rs = _roll_mod(value)
+        mod_total += v
+        mod_rolls.append({"label": label, "value": value, "rolls": rs, "total": v})
+    return mod_total, mod_rolls
+
+
+def _d20_with_modifiers(modifiers):
     raw = _d(20)
-    total_atk = raw + atk_bonus
+    disadvantage = any(value == "disadvantage" for _, value in modifiers or [])
+    if disadvantage:
+        raw = min(raw, _d(20))
+    flat, details = _apply_attack_mods([(label, value) for label, value in modifiers or []
+                                        if value != "disadvantage"])
+    return raw, disadvantage, flat, details
+
+
+def _apply_damage_mods(damage_mods, double_dice: bool = False) -> "tuple[int, list[int], list[dict]]":
+    extra = 0
+    rolls: list[int] = []
+    details: list[dict] = []
+    for label, value in damage_mods or []:
+        v, rs = _roll_mod(value, double_dice=double_dice)
+        extra += v
+        rolls.extend(rs)
+        details.append({"label": label, "value": value, "rolls": rs, "total": v})
+    return extra, rolls, details
+
+
+def resolve_attack(atk_bonus: int, target_ac: int, dmg_notation: str, is_crit: bool = False,
+                   attack_mods: list | None = None, damage_mods: list | None = None) -> dict:
+    """D&D 5e: a natural 20 always hits and crits, a natural 1 always misses."""
+    raw, dis, mod_total, mod_rolls = _d20_with_modifiers(attack_mods)
+    total_atk = raw + atk_bonus + mod_total
     hit = raw == 20 or (raw != 1 and total_atk >= target_ac)
     crit = raw == 20 or (is_crit and hit)
 
@@ -224,17 +292,25 @@ def resolve_attack(atk_bonus: int, target_ac: int, dmg_notation: str, is_crit: b
         "target_ac": target_ac,
         "hit": hit,
         "crit": crit,
+        "auto_crit": bool(is_crit and hit and raw != 20),
         "fumble": raw == 1,
+        "disadvantage": dis,
     }
+    if mod_rolls:
+        result["attack_mods"] = mod_rolls
 
     if hit:
         dmg, rolls = dice(dmg_notation)
         if crit:
-            # Double the dice rolls on crit
             extra, extra_rolls = dice(dmg_notation.split("+")[0].split("-")[0])
             dmg += extra
             rolls += extra_rolls
-        result["damage"] = dmg
+        d_extra, d_rolls, d_details = _apply_damage_mods(damage_mods, double_dice=crit)
+        if d_details:
+            dmg += d_extra
+            rolls += d_rolls
+            result["damage_mods"] = d_details
+        result["damage"] = max(0, dmg)
         result["damage_rolls"] = rolls
         result["damage_notation"] = dmg_notation
 
@@ -245,32 +321,37 @@ def format_attack(r: dict) -> str:
     lines = []
     flag = ""
     if r["crit"]:
-        flag = " *** CRITICAL HIT! ***"
+        flag = (" *** CRITICAL HIT (target helpless within 5 ft)! ***" if r.get("auto_crit")
+                else " *** CRITICAL HIT! ***")
     elif r["fumble"]:
         flag = " *** FUMBLE — automatic miss ***"
 
-    atk_str = f"d20({r['d20']}) + {r['attack_bonus']} = {r['total']} vs AC {r['target_ac']}"
+    mods = "".join(f" + {m['label']} {m['value']}({m['total']:+d})" for m in r.get("attack_mods", []))
+    atk_str = f"d20({r['d20']}) + {r['attack_bonus']}{mods} = {r['total']} vs AC {r['target_ac']}"
+    if r.get("disadvantage"):
+        atk_str += " (disadvantage)"
     outcome = "HIT" if r["hit"] else "MISS"
     lines.append(f"Attack: {atk_str} — {outcome}{flag}")
 
     if r.get("damage") is not None:
         note = " (crit: doubled dice)" if r["crit"] else ""
-        lines.append(f"Damage: {r['damage_rolls']} + mod = {r['damage']} {r['damage_notation'].split('+')[0].split('-')[0][1:]}dmg{note}")
+        dmods = "".join(f" + {m['label']} {m['value']}({m['total']:+d})" for m in r.get("damage_mods", []))
+        lines.append(f"Damage: {r['damage_rolls']} + mod{dmods} = {r['damage']} {r['damage_notation'].split('+')[0].split('-')[0][1:]}dmg{note}")
+
+    if r.get("mastery_text"):
+        lines.append(f"Mastery: {r['mastery_text']}")
 
     return "\n".join(lines)
 
 
 def resolve_attack_pf2e(atk_bonus: int, target_ac: int, dmg_notation: str,
-                        is_crit: bool = False) -> dict:
-    """PF2e Strike: four degrees of success against AC.
-
-    Beat AC by 10 for a critical hit; a natural 20 or 1 then moves the degree
-    one step. A critical hit doubles the damage, modifiers included. `is_crit`
-    upgrades a hit to a critical hit. The multiple attack penalty is folded
-    into --atk by the caller.
-    """
+                        is_crit: bool = False,
+                        attack_mods: list | None = None,
+                        damage_mods: list | None = None) -> dict:
+    """PF2e Strike: four degrees of success against AC."""
     raw = _d(20)
-    total = raw + atk_bonus
+    mod_total, mod_rolls = _apply_attack_mods(attack_mods)
+    total = raw + atk_bonus + mod_total
     degree = pf2e_degree(raw, total, target_ac)
     if is_crit and degree == 2:
         degree = 3
@@ -284,10 +365,17 @@ def resolve_attack_pf2e(atk_bonus: int, target_ac: int, dmg_notation: str,
         "crit": degree == 3,
         "fumble": False,
     }
+    if mod_rolls:
+        result["attack_mods"] = mod_rolls
     if degree >= 2:
         dmg, rolls = dice(dmg_notation)
-        result["damage_rolled"] = dmg
-        result["damage"] = dmg * 2 if degree == 3 else dmg
+        d_extra, d_rolls, d_details = _apply_damage_mods(damage_mods, double_dice=False)
+        if d_details:
+            dmg += d_extra
+            rolls += d_rolls
+            result["damage_mods"] = d_details
+        result["damage_rolled"] = max(0, dmg) if d_details else dmg
+        result["damage"] = result["damage_rolled"] * 2 if degree == 3 else result["damage_rolled"]
         result["damage_rolls"] = rolls
         result["damage_notation"] = dmg_notation
     return result
@@ -299,14 +387,16 @@ def format_attack_pf2e(r: dict) -> str:
         shift = " (natural 20: one step better)"
     elif r["d20"] == 1:
         shift = " (natural 1: one step worse)"
-    lines = [f"Strike: d20({r['d20']}) + {r['attack_bonus']} = {r['total']} vs AC "
+    mods = "".join(f" + {m['label']} {m['value']}({m['total']:+d})" for m in r.get("attack_mods", []))
+    lines = [f"Strike: d20({r['d20']}) + {r['attack_bonus']}{mods} = {r['total']} vs AC "
              f"{r['target_ac']} — {PF2E_DEGREES[r['degree']]}{shift}"]
     if r.get("damage") is not None:
+        dmods = "".join(f" + {m['label']} {m['value']}({m['total']:+d})" for m in r.get("damage_mods", []))
         if r["crit"]:
-            lines.append(f"Damage: {r['damage_rolls']} + mod = {r['damage_rolled']} "
+            lines.append(f"Damage: {r['damage_rolls']} + mod{dmods} = {r['damage_rolled']} "
                          f"x2 = {r['damage']} (critical hit: double damage)")
         else:
-            lines.append(f"Damage: {r['damage_rolls']} + mod = {r['damage']}")
+            lines.append(f"Damage: {r['damage_rolls']} + mod{dmods} = {r['damage']}")
     return "\n".join(lines)
 
 
@@ -328,16 +418,11 @@ def parse_shock(spec: str) -> tuple:
 
 def resolve_attack_cwn(atk_bonus: int, target_ac: int, dmg_notation: str,
                        is_crit: bool = False, trauma: str = "", tt: int = 6,
-                       shock: str = "") -> dict:
+                       shock: str = "",
+                       attack_mods: list | None = None,
+                       damage_mods: list | None = None) -> dict:
     """Cities Without Number: d20 + attack bonus against the target's Ranged
     or Melee AC, and nothing else decides the hit — no natural 20 or 1.
-
-    The big hit is the Trauma Die, rolled on a hit against the target's Trauma
-    Target; at or over it the TOTAL damage is multiplied by the weapon's Trauma
-    Rating. Without `trauma` the die is left to the GM and the output says so.
-    `shock` deals its points on a miss when the target's AC is at or under the
-    Shock AC, and a hit never deals less. `is_crit` makes a hit Traumatic, the
-    Execution Attack rule.
     """
     die, rating = parse_trauma(trauma) if trauma else ("", 0)
     if is_crit and not die:
@@ -347,7 +432,8 @@ def resolve_attack_cwn(atk_bonus: int, target_ac: int, dmg_notation: str,
     shock_applies = bool(shock) and (shock_ac is None or target_ac <= shock_ac)
 
     raw = _d(20)
-    total = raw + atk_bonus
+    mod_total, mod_rolls = _apply_attack_mods(attack_mods)
+    total = raw + atk_bonus + mod_total
     hit = total >= target_ac
     result = {
         "d20": raw,
@@ -361,8 +447,15 @@ def resolve_attack_cwn(atk_bonus: int, target_ac: int, dmg_notation: str,
         "trauma_target": tt,
         "shock": shock_pts if shock_applies else 0,
     }
+    if mod_rolls:
+        result["attack_mods"] = mod_rolls
     if hit:
         dmg, rolls = dice(dmg_notation)
+        d_extra, d_rolls, d_details = _apply_damage_mods(damage_mods, double_dice=False)
+        if d_details:
+            dmg = max(0, dmg + d_extra)
+            rolls += d_rolls
+            result["damage_mods"] = d_details
         result["damage_rolled"] = dmg
         result["damage_rolls"] = rolls
         if die:
@@ -380,10 +473,12 @@ def resolve_attack_cwn(atk_bonus: int, target_ac: int, dmg_notation: str,
 
 
 def format_attack_cwn(r: dict) -> str:
-    lines = [f"Attack: d20({r['d20']}) + {r['attack_bonus']} = {r['total']} vs AC "
+    mods = "".join(f" + {m['label']} {m['value']}({m['total']:+d})" for m in r.get("attack_mods", []))
+    lines = [f"Attack: d20({r['d20']}) + {r['attack_bonus']}{mods} = {r['total']} vs AC "
              f"{r['target_ac']} — {'HIT' if r['hit'] else 'MISS'}"]
     if r["hit"]:
-        lines.append(f"Damage: {r['damage_rolls']} + mod = {r['damage_rolled']}")
+        dmods = "".join(f" + {m['label']} {m['value']}({m['total']:+d})" for m in r.get("damage_mods", []))
+        lines.append(f"Damage: {r['damage_rolls']} + mod{dmods} = {r['damage_rolled']}")
         if r["trauma_die"]:
             if r["traumatic"]:
                 why = "Execution Attack" if r["trauma_roll"] < r["trauma_target"] else "TRAUMATIC HIT"
@@ -415,51 +510,89 @@ ATTACK_RESOLVERS = {
 # Options a system's resolver takes beyond the shared four. Passing one to a
 # system that has no such rule is refused rather than ignored.
 ATTACK_OPTIONS = {
-    "cwn": ("trauma", "tt", "shock"),
+    "dnd5e": ("attack_mods", "damage_mods"),
+    "pf2e":  ("attack_mods", "damage_mods"),
+    "cwn":   ("trauma", "tt", "shock", "attack_mods", "damage_mods"),
 }
 
 
 def attack(system: str, atk_bonus: int, target_ac: int, dmg_notation: str,
-           is_crit: bool = False, **options) -> str:
+           is_crit: bool = False, mastery: str = "", ability_mod: int = 0,
+           topple_dc: int | None = None, prof: int | None = None,
+           target_con_save: int | None = None, ruleset: str = "2024",
+           cleave_ac: int | None = None, cleave_used: bool = False, **options) -> str:
     if system not in ATTACK_RESOLVERS:
         known = ", ".join(sorted(ATTACK_RESOLVERS))
         raise CombatError(
             f"`attack` has no resolver for system '{system}' (known: {known}). "
             f"Resolve the attack as systems/{system}/system.md describes, "
             f"rolling with dice.py.")
+    if mastery and (system != "dnd5e" or ruleset != "2024"):
+        raise CombatError(f"Weapon mastery requires D&D 5e 2024 (selected: {system} {ruleset})")
     extra = sorted(set(options) - set(ATTACK_OPTIONS.get(system, ())))
     if extra:
         flags = ", ".join(f"--{k}" for k in extra)
         raise CombatError(f"{flags} has no meaning in system '{system}'")
     resolver, formatter = ATTACK_RESOLVERS[system]
-    return formatter(resolver(atk_bonus, target_ac, dmg_notation, is_crit, **options))
+    res = resolver(atk_bonus, target_ac, dmg_notation, is_crit, **options)
+    if mastery and system == "dnd5e":
+        m_out = apply_mastery(
+            mastery, res["hit"], ability_mod=ability_mod,
+            save_dc=topple_dc, prof=prof, target_save=target_con_save,
+            d20_fn=lambda: _d(20), cleave_used=cleave_used,
+        )
+        res["mastery"] = m_out
+        res["mastery_text"] = m_out["text"]
+        if mastery.lower() == "cleave" and m_out["applies"] and cleave_ac is not None:
+            # The first damage expression already includes the ability modifier.
+            die, flat = re.fullmatch(r"(\d*d\d+)([+-]\d+)?", dmg_notation.strip().lower()).groups()
+            second_damage = die + f"{int(flat or 0) - max(0, ability_mod):+d}"
+            second = resolve_attack(atk_bonus, cleave_ac, second_damage, **options)
+            return formatter(res) + "\nCleave (second target, used this turn):\n" + formatter(second)
+    return formatter(res)
+
+
+def _opt(args: list, flag: str):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+
+
+def _int_opt(args: list, flag: str):
+    v = _opt(args, flag)
+    return int(v) if v is not None else None
 
 
 def _split_system_flags(argv: list) -> tuple:
-    """Pull -c/--campaign and --system out of argv wherever they appear."""
-    rest, campaign, system = [], "", ""
+    """Extract shared campaign and edition options wherever they appear."""
+    rest, campaign, system, ruleset = [], "", "", ""
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("-c", "--campaign", "--system") and i + 1 < len(argv):
+        if a in ("-c", "--campaign", "--system", "--ruleset", "--version") and i + 1 < len(argv):
             if a == "--system":
                 system = argv[i + 1]
+            elif a in ("--ruleset", "--version"):
+                ruleset = argv[i + 1]
             else:
                 campaign = argv[i + 1]
             i += 2
             continue
         rest.append(a)
         i += 1
-    return rest, campaign, system
+    return rest, campaign, system, ruleset
 
 
 def main(argv: list) -> int:
-    argv, campaign, override = _split_system_flags(argv)
+    argv, campaign, override, ruleset = _split_system_flags(argv)
     if len(argv) < 1:
         print(__doc__)
         return 1
 
+    campaign = campaign or os.environ.get("CAMPAIGN", "")
     system = resolve_system(campaign, override)
+    if not ruleset and campaign:
+        from paths import campaign_system_version
+        ruleset = campaign_system_version(campaign, "2014")
+    ruleset = ruleset or "2014"
     cmd = argv[0]
 
     try:
@@ -468,7 +601,7 @@ def main(argv: list) -> int:
             # Store max_hp
             for c in combatants:
                 c["max_hp"] = c["hp"]
-            ordered = initiative_order(combatants, system)
+            ordered = initiative_order(combatants, system, campaign)
             print_tracker(ordered)
             print("Initiative rolls:" if _rules(system)["die"] else "Initiative order:")
             for c in ordered:
@@ -492,7 +625,57 @@ def main(argv: list) -> int:
                 if flag in args:
                     value = args[args.index(flag) + 1]
                     options[flag[2:]] = int(value) if flag == "--tt" else value
-            print(attack(system, atk, ac, dmg, crit, **options))
+            if "--effects" in args:
+                who = _opt(args, "--effects")
+                camp = campaign or os.environ.get("CAMPAIGN", "")
+                if not who or not camp:
+                    print("combat.py: --effects needs -c <campaign> and entity name", file=sys.stderr)
+                    return 2
+                scripts_dir = str(pathlib.Path(__file__).resolve().parent)
+                if scripts_dir not in sys.path:
+                    sys.path.insert(0, scripts_dir)
+                import tracker
+                options["attack_mods"] = tracker.active_modifiers(camp, who, "attack", system)
+                options["damage_mods"] = tracker.active_modifiers(camp, who, "damage", system)
+            if "--mastery" in args:
+                options["mastery"] = _opt(args, "--mastery") or ""
+                options["cleave_ac"] = _int_opt(args, "--cleave-ac")
+                options["cleave_used"] = "--cleave-used" in args
+                if "--ability-mod" in args:
+                    options["ability_mod"] = _int_opt(args, "--ability-mod") or 0
+                if "--topple-dc" in args:
+                    options["topple_dc"] = _int_opt(args, "--topple-dc")
+                if "--prof" in args:
+                    options["prof"] = _int_opt(args, "--prof")
+                if "--target-con-save" in args:
+                    options["target_con_save"] = _int_opt(args, "--target-con-save")
+            print(attack(system, atk, ac, dmg, crit, ruleset=ruleset, **options))
+
+        elif cmd == "masteries":
+            if system != "dnd5e" or ruleset != "2024":
+                raise CombatError("Weapon mastery requires D&D 5e 2024")
+            print(list_masteries())
+
+        elif cmd == "mastery":
+            if system != "dnd5e" or ruleset != "2024":
+                raise CombatError("Weapon mastery requires D&D 5e 2024")
+            args = argv[1:]
+            if not args:
+                print("Usage: combat.py mastery <property> [--hit] [--ability-mod N] "
+                      "[--prof N] [--target-con-save N] [--topple-dc N]")
+                return 1
+            prop = args[0]
+            hit = "--hit" in args
+            ability_mod = _int_opt(args, "--ability-mod") or 0
+            save_dc = _int_opt(args, "--topple-dc")
+            out = apply_mastery(
+                prop, hit=hit, ability_mod=ability_mod, save_dc=save_dc,
+                prof=_int_opt(args, "--prof"),
+                target_save=_int_opt(args, "--target-con-save"),
+                cleave_used="--cleave-used" in args,
+                d20_fn=lambda: _d(20),
+            )
+            print(json.dumps(out, indent=2))
 
         else:
             print(f"Unknown command: {cmd}")

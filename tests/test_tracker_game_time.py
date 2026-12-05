@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -45,14 +46,14 @@ class TrackerTestBase(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self._d.name)
-        self._orig = tracker._CAMPAIGNS_DIR
-        tracker._CAMPAIGNS_DIR = self.root / "campaigns"
+        self.env = mock.patch.dict(os.environ, {"AGY_GM_DATA_OVERRIDE": self._d.name})
+        self.env.start()
         self._push, self._announce = tracker._push_conditions, tracker._send_announce
         tracker._push_conditions = lambda *a, **k: None
         tracker._send_announce = lambda *a, **k: None
 
     def tearDown(self):
-        tracker._CAMPAIGNS_DIR = self._orig
+        self.env.stop()
         tracker._push_conditions, tracker._send_announce = self._push, self._announce
         self._d.cleanup()
 
@@ -153,7 +154,11 @@ class CliTests(unittest.TestCase):
 
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
-        self.env = dict(os.environ, GM_CAMPAIGN_ROOT=self._d.name)
+        self.env = dict(
+            os.environ,
+            AGY_GM_CAMPAIGN_ROOT=self._d.name,
+            GM_CAMPAIGN_ROOT=self._d.name,
+        )
 
     def tearDown(self):
         self._d.cleanup()
@@ -204,7 +209,7 @@ class RestProcedureDocTests(unittest.TestCase):
     """The rest branch was the thing calling `clear`."""
 
     def test_the_rest_branch_does_not_run_clear(self):
-        text = (ROOT / "SKILL-branches.md").read_text(encoding="utf-8")
+        text = (ROOT / "skills" / "gm" / "references" / "commands-procedures.md").read_text(encoding="utf-8")
         branch = text.split("## `/gm rest <short|long>`", 1)[1].split("\n## ", 1)[0]
         for line in branch.splitlines():
             if "tracker.py clear" in line:

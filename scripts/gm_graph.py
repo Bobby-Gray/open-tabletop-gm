@@ -1,16 +1,9 @@
 """
 gm_graph.py — typed-edge relationship graph over campaign nodes.
 
-Manual + query-only graph for open-tabletop-gm. Subcommands cover initialization,
-edge maintenance, and scene-relevant subgraph queries. Auto-pulled at /gm load
-(scene-context) and swept at /gm save (relationship-shift extraction).
-
-LLM-agnostic: no Haiku or other model dependency for any subcommand. The upstream
-claude-dnd-skill version ships an `extract` / `extract-apply` pair that runs a
-Haiku pass over session-log to propose edges with source-anchor provenance; that
-path is intentionally omitted here. When the deterministic Phase 2 verb-table
-extractor is built (see upstream `docs/research/graph/phase-2-3-plan.md`) it will
-land in this file as a fully local replacement.
+Subcommands cover initialization, edge maintenance, deterministic verb-table
+extraction (`extract` with optional `--apply` + `--min-confidence`), and
+scene-relevant subgraph queries (`scene-context` / `subgraph`).
 
 Supplements markdown — npcs-full.md and session-log.md remain authoritative.
 The graph is an *index over* canonical sources used to extract scene-relevant
@@ -55,12 +48,19 @@ Subcommands:
   subgraph       --seed ID [--seed ID ...] [--hops H] [--at-session N]
 """
 import argparse
+import datetime
 import json
+import os
 import pathlib
+import re
+import shutil
+import subprocess
 import sys
 from typing import Optional
 
+from model_routing import TextClient, text_client
 from paths import find_campaign
+from utf8io import TextDecodeError, read_text
 
 
 # -------- IO --------
@@ -69,12 +69,28 @@ def _graph_path(campaign: str):
     return find_campaign(campaign) / "graph.json"
 
 
+def _backup_corrupt(p: pathlib.Path) -> pathlib.Path:
+    """Copy an unreadable graph aside before any write-back can flatten it."""
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = p.with_name(f"graph.json.corrupt-{ts}")
+    shutil.copy2(p, target)
+    return target
+
+
 def _load(campaign: str) -> dict:
     p = _graph_path(campaign)
     if not p.exists():
         return {"version": 1, "nodes": [], "edges": []}
-    with open(p, encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        data = json.loads(read_text(p))
+    except (TextDecodeError, json.JSONDecodeError):
+        backup = _backup_corrupt(p)
+        print(
+            f"[gm_graph] {p}: unreadable (corrupt JSON or unknown encoding) — "
+            f"backed up to {backup}; continuing with an empty graph",
+            file=sys.stderr,
+        )
+        return {"version": 1, "nodes": [], "edges": []}
     data.setdefault("version", 1)
     data.setdefault("nodes", [])
     data.setdefault("edges", [])
@@ -207,8 +223,10 @@ def cmd_init(args) -> int:
         return 1
     if p.exists():
         try:
-            data = _load(args.campaign)
-        except (json.JSONDecodeError, OSError) as e:
+            data = json.loads(read_text(p))
+            data.setdefault("nodes", [])
+            data.setdefault("edges", [])
+        except (TextDecodeError, json.JSONDecodeError, OSError) as e:
             print(f"error: {p} exists but is unreadable ({e}); not overwriting",
                   file=sys.stderr)
             return 1
@@ -392,6 +410,16 @@ def cmd_list(args) -> int:
     if args.type:
         nodes = [n for n in nodes if n.get("type") == args.type]
     nodes_sorted = sorted(nodes, key=lambda n: (n.get("type", ""), n.get("name", "")))
+    if getattr(args, "mermaid", False):
+        allowed = {n["id"] for n in nodes_sorted}
+        edges = [
+            e for e in data["edges"]
+            if e["from"] in allowed and e["to"] in allowed
+            and not e.get("superseded_by")
+            and (args.at_session is None or _edge_active_at(e, args.at_session))
+        ]
+        _emit_mermaid({"nodes": nodes_sorted, "edges": edges}, args.at_session)
+        return 0
     print(f"# {args.campaign} graph — {len(data['nodes'])} nodes, "
           f"{len(data['edges'])} edges")
     if args.at_session is not None:
@@ -457,7 +485,10 @@ def cmd_subgraph(args) -> int:
         return 0
     seeds = [_resolve_or_die(data, s, "seed") for s in args.seed if s]
     sub = _expand(data, seeds, args.hops, args.at_session)
-    _emit_subgraph(sub, args.at_session)
+    if getattr(args, "mermaid", False):
+        _emit_mermaid(sub, args.at_session)
+    else:
+        _emit_subgraph(sub, args.at_session)
     return 0
 
 
@@ -480,6 +511,9 @@ def cmd_scene_context(args) -> int:
               file=sys.stderr)
         return 1
     sub = _expand(data, seeds, args.hops, args.at_session)
+    if getattr(args, "mermaid", False):
+        _emit_mermaid(sub, args.at_session)
+        return 0
     print(f"# scene context — seeds: {', '.join(seeds)}, hops: {args.hops}"
           + (f", at session {args.at_session}" if args.at_session is not None else ""))
     print()
@@ -514,6 +548,63 @@ def _expand(data: dict, seeds: list[str], hops: int,
             break
     nodes = [n for n in data["nodes"] if n["id"] in visited_nodes]
     return {"nodes": nodes, "edges": visited_edges}
+
+
+def _mermaid_escape(text: str) -> str:
+    return " ".join(str(text).splitlines()).replace('"', "&quot;").strip()
+
+
+def _emit_mermaid(sub: dict, at_session: Optional[int]) -> None:
+    nodes = list(sub.get("nodes") or [])
+    edges = [e for e in (sub.get("edges") or []) if not e.get("superseded_by")]
+    used_ids: set[str] = set()
+    id_map: dict[str, str] = {}
+
+    def _safe_id(raw_id: str) -> str:
+        if raw_id in id_map:
+            return id_map[raw_id]
+        base = re.sub(r"[^A-Za-z0-9_]", "_", str(raw_id)).strip("_") or "node"
+        if base[0].isdigit():
+            base = "n_" + base
+        cand = base
+        idx = 2
+        while cand in used_ids:
+            cand = f"{base}_{idx}"
+            idx += 1
+        used_ids.add(cand)
+        id_map[raw_id] = cand
+        return cand
+
+    # Include any endpoint IDs referenced by edges even if filtered out of nodes
+    known_ids = {n["id"] for n in nodes}
+    lines = ["flowchart LR"]
+    if at_session is not None:
+        lines.append(f"  %% at_session: {at_session}")
+    for n in sorted(nodes, key=lambda x: (x.get("type", ""), x.get("name", ""), x.get("id", ""))):
+        sid = _safe_id(n["id"])
+        ntype = n.get("type", "node")
+        name = n.get("name") or n["id"]
+        suffix = f" ({ntype}; unnamed)" if n.get("category_node") else f" ({ntype})"
+        lines.append(f'  {sid}["{_mermaid_escape(name + suffix)}"]')
+    for e in edges:
+        if e["from"] not in known_ids:
+            known_ids.add(e["from"])
+            lines.append(f'  {_safe_id(e["from"])}["{_mermaid_escape(e["from"])}"]')
+        if e["to"] not in known_ids:
+            known_ids.add(e["to"])
+            lines.append(f'  {_safe_id(e["to"])}["{_mermaid_escape(e["to"])}"]')
+    for e in edges:
+        f_sid = _safe_id(e["from"])
+        t_sid = _safe_id(e["to"])
+        etype = f"{e['type']}:{e['level']}" if e.get("level") else e["type"]
+        sess = []
+        if e.get("since_session") is not None:
+            sess.append(f"s{e['since_session']}+")
+        if e.get("until_session") is not None:
+            sess.append(f"closed s{e['until_session']}")
+        elabel = f"{etype} ({', '.join(sess)})" if sess else etype
+        lines.append(f'  {f_sid} -->|"{_mermaid_escape(elabel)}"| {t_sid}')
+    print("\n".join(lines))
 
 
 def _emit_subgraph(sub: dict, at_session: Optional[int]) -> None:
@@ -570,25 +661,218 @@ def _existing_edge_match(data: dict, frm_id: str, to_id: str, etype: str) -> boo
     return False
 
 
-def cmd_extract(args) -> int:
-    """Pattern-based extraction over the campaign's session logs.
+_CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
 
-    LLM-free — uses the verb-table seed at data/graph/verb_table_seed.yaml.
-    Output format matches the upstream Haiku extractor exactly so that
-    extract-apply (here or in claude-dnd-skill) can consume either.
+
+def _apply_proposal(data: dict, p: dict, no_auto_nodes: bool = False):
+    """Apply a single proposal dict to `data`, deduping by existing active edge.
+
+    Returns (applied, nodes_created, message).
     """
-    campaign_dir = find_campaign(args.campaign)
+    nodes_created = 0
+
+    def resolve_or_create(name: str, is_category: bool = False) -> str:
+        nonlocal nodes_created
+        existing_id = _resolve_node(data, name)
+        if existing_id:
+            return existing_id
+        if is_category:
+            new_id = f"cat_{_slug(name)}"
+            data.setdefault("nodes", []).append({
+                "id": new_id, "type": "category", "name": name,
+                "tags": [], "summary": "",
+                "category_node": True,
+                "_auto_created_from_extract": True,
+            })
+            nodes_created += 1
+            return new_id
+        if no_auto_nodes:
+            raise ValueError(f"node not found and --no-auto-nodes set: {name!r}")
+        new_id = f"npc_{_slug(name)}"
+        data.setdefault("nodes", []).append({
+            "id": new_id, "type": "npc", "name": name, "tags": [], "summary": "",
+            "_auto_created_from_extract": True,
+        })
+        nodes_created += 1
+        return new_id
+
+    frm_name = p.get("from", "")
+    to_name = p.get("to", "")
+    etype = p.get("type", "")
     try:
-        from graph_extract_deterministic import extract_proposals as _det_extract
-    except ImportError as e:
-        print(f"error: deterministic extractor module not available: {e}", file=sys.stderr)
-        return 1
-    proposals = _det_extract(
-        campaign_dir,
-        last_session_only=getattr(args, "last_session_only", False),
+        frm_id = resolve_or_create(frm_name, is_category=bool(p.get("category_from")))
+        to_id = resolve_or_create(to_name, is_category=bool(p.get("category_to")))
+    except ValueError as e:
+        return False, nodes_created, str(e)
+
+    if _existing_edge_match(data, frm_id, to_id, etype):
+        return False, nodes_created, "already in graph"
+
+    edge = {
+        "id": _next_edge_id(data["edges"]),
+        "from": frm_id,
+        "to": to_id,
+        "type": etype,
+        "since_session": p.get("since_session"),
+        "until_session": None,
+        "note": p.get("note") or "",
+    }
+    if p.get("source"):
+        edge["source"] = p["source"]
+    data["edges"].append(edge)
+    return True, nodes_created, f"{edge['id']}  {frm_id} --[{etype}]--> {to_id}"
+
+
+_EXTRACTION_SYSTEM = """You extract relationship facts from tabletop RPG campaign session text.
+
+Output ONLY a JSON array (no prose, no preamble). Each element is an edge object:
+{
+  "from":       "<exact entity name>",
+  "to":         "<exact entity name>",
+  "type":       "<relationship verb>",
+  "confidence": "high",
+  "since_session": <int>,
+  "source": { "file": "<filename>", "session": <int>, "anchor": "<verbatim phrase from text>" },
+  "note":       "<optional 1-line clarification>"
+}
+
+Rules:
+- Use exact entity names as they appear in the text (e.g. "Captain Voss", "Northwall Compact", "The Wharf").
+- One edge per discrete fact. Don't compound.
+- Capture relational shifts or structural relationships only — not generic ambient movement.
+- The `anchor` MUST be a verbatim phrase copied from the source text.
+- Skip self-edges, hypotheticals, hearsay-only claims, and out-of-character GM notes.
+- Common edge types: met, knows, fears, owes, opposes, allied_with, member_of, lives_in, based_at, holds, controls, watches, hunts, referred, committed_to, has_history_with, originates_from, advances_thread, blocks_thread.
+- Output [] if no relationships are found.
+"""
+
+
+def _last_session_slice(text: str) -> str:
+    matches = list(re.finditer(r"(?m)^## Session\b", text))
+    if not matches:
+        return text
+    return text[matches[-1].start():]
+
+
+def _resolve_extract_llm_cmd(model: str) -> TextClient | None:
+    override = (
+        os.environ.get("AGY_GM_EXTRACT_CMD", "").strip()
+        or os.environ.get("OTGM_EXTRACT_CMD", "").strip()
     )
+    return text_client(override, model or os.environ.get("AGY_GM_LIGHT_MODEL", "").strip())
+
+
+def _build_extraction_prompt(sources: list[tuple[str, str]]) -> str:
+    parts = [
+        "Extract relationship edges from the following session-log content. "
+        "Output a single JSON array of edge objects matching the system schema.\n"
+    ]
+    for fname, text in sources:
+        parts.append(f"=== FILE: {fname} ===\n{text}\n")
+    return "\n".join(parts)
+
+
+def _parse_extraction_output(raw: str) -> list:
+    """Parse LLM JSON output, tolerating surrounding prose or markdown fences."""
+    s = raw.strip()
+    if s.startswith("```"):
+        lines = s.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].startswith("```"):
+            lines = lines[:-1]
+        s = "\n".join(lines).strip()
+    start = s.find("[")
+    end = s.rfind("]")
+    if start < 0 or end < 0 or end <= start:
+        raise ValueError("no JSON array found in output")
+    parsed = json.loads(s[start:end + 1])
+    if not isinstance(parsed, list):
+        raise ValueError("extracted output must be a JSON array")
+    return parsed
+
+
+def _llm_extract_proposals(campaign_dir: pathlib.Path, args) -> list:
+    archive = campaign_dir / "session-log-archive.md"
+    log = campaign_dir / "session-log.md"
+    sources: list[tuple[str, str]] = []
+    if getattr(args, "last_session_only", False):
+        if log.exists():
+            sources.append((log.name, _last_session_slice(read_text(log))))
+    else:
+        if archive.exists():
+            sources.append((archive.name, read_text(archive)))
+        if log.exists():
+            sources.append((log.name, read_text(log)))
+    if not sources:
+        raise RuntimeError(f"no session-log files in {campaign_dir}")
+
+    prompt = _build_extraction_prompt(sources)
+    client = _resolve_extract_llm_cmd(getattr(args, "model", "") or "")
+    if client is None:
+        raise RuntimeError(
+            "LLM extraction needs agy or an explicit AGY_GM_EXTRACT_CMD. "
+            "Omit --llm to use local deterministic extraction."
+        )
+    stdin_text = f"{_EXTRACTION_SYSTEM}\n\n---\n\n{prompt}"
+    reply = client.request(stdin_text, timeout=420)
+    proposals = _parse_extraction_output(reply["response"])
+    for item in proposals:
+        if isinstance(item, dict):
+            item.setdefault("confidence", "high")
+    return proposals
+
+
+def cmd_extract(args) -> int:
+    """Extract relationship edge proposals (deterministic default, or `--llm` Hydrogen pass)."""
+    campaign_dir = find_campaign(args.campaign)
+    if getattr(args, "llm", False):
+        try:
+            proposals = _llm_extract_proposals(campaign_dir, args)
+        except (RuntimeError, ValueError, json.JSONDecodeError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"error: LLM extraction failed: {e}", file=sys.stderr)
+            return 1
+        source_label = "LLM extraction"
+    else:
+        try:
+            from graph_extract_deterministic import extract_proposals as _det_extract
+        except ImportError as e:
+            print(f"error: deterministic extractor module not available: {e}", file=sys.stderr)
+            return 1
+        proposals = _det_extract(
+            campaign_dir,
+            last_session_only=getattr(args, "last_session_only", False),
+        )
+        source_label = "Deterministic extraction"
+
+    if getattr(args, "apply", False):
+        min_conf = getattr(args, "min_confidence", "high")
+        min_rank = _CONFIDENCE_RANK.get(min_conf, 2)
+        data = _load(args.campaign)
+        applied_edges = applied_nodes = skipped = below = 0
+        for p in proposals:
+            rank = _CONFIDENCE_RANK.get(p.get("confidence", "medium"), 1)
+            if rank < min_rank:
+                below += 1
+                continue
+            ok, made, msg = _apply_proposal(
+                data, p, no_auto_nodes=getattr(args, "no_auto_nodes", False),
+            )
+            applied_nodes += made
+            if ok:
+                applied_edges += 1
+                print(f"  applied {msg}")
+            else:
+                skipped += 1
+        _save(args.campaign, data)
+        print(
+            f"# done: +{applied_nodes} nodes, +{applied_edges} edges, "
+            f"{skipped} already present, {below} below {min_conf}-confidence"
+        )
+        return 0
+
     out_json = json.dumps(proposals, indent=2, ensure_ascii=False)
-    print(f"# Deterministic extraction — {len(proposals)} proposals from "
+    print(f"# {source_label} — {len(proposals)} proposals from "
           f"{campaign_dir.name}", file=sys.stderr)
     if getattr(args, "write", None):
         pathlib.Path(args.write).write_text(out_json, encoding="utf-8")
@@ -659,64 +943,16 @@ def cmd_extract_apply(args) -> int:
             if decision == "n":
                 review_skipped += 1
                 continue
-        frm_name = p.get("from", "")
-        to_name = p.get("to", "")
-        etype = p.get("type", "")
-        since = p.get("since_session")
-        note = p.get("note") or ""
-        source = p.get("source") or {}
-
-        def resolve_or_create(name: str, is_category: bool = False) -> str:
-            existing_id = _resolve_node(data, name)
-            if existing_id:
-                return existing_id
-            if is_category:
-                new_id = f"cat_{_slug(name)}"
-                data.setdefault("nodes", []).append({
-                    "id": new_id, "type": "category", "name": name,
-                    "tags": [], "summary": "",
-                    "category_node": True,
-                    "_auto_created_from_extract": True,
-                })
-                nonlocal applied_nodes
-                applied_nodes += 1
-                return new_id
-            if args.no_auto_nodes:
-                raise ValueError(f"node not found and --no-auto-nodes set: {name!r}")
-            new_id = f"npc_{_slug(name)}"
-            data.setdefault("nodes", []).append({
-                "id": new_id, "type": "npc", "name": name, "tags": [], "summary": "",
-                "_auto_created_from_extract": True,
-            })
-            applied_nodes += 1
-            return new_id
-
-        try:
-            frm_id = resolve_or_create(frm_name, is_category=bool(p.get("category_from")))
-            to_id = resolve_or_create(to_name, is_category=bool(p.get("category_to")))
-        except ValueError as e:
-            print(f"  skip {i}: {e}", file=sys.stderr)
+        ok, made, msg = _apply_proposal(data, p, no_auto_nodes=args.no_auto_nodes)
+        applied_nodes += made
+        if not ok:
+            if msg != "already in graph":
+                print(f"  skip {i}: {msg}", file=sys.stderr)
             skipped += 1
             continue
-
-        if _existing_edge_match(data, frm_id, to_id, etype):
-            skipped += 1
-            continue
-
-        edge = {
-            "id": _next_edge_id(data["edges"]),
-            "from": frm_id,
-            "to": to_id,
-            "type": etype,
-            "since_session": since,
-            "until_session": None,
-            "note": note,
-        }
-        if source:
-            edge["source"] = source
-        data["edges"].append(edge)
         applied_edges += 1
-        print(f"  applied {edge['id']}  {frm_id} --[{etype}]--> {to_id} (s{since}+)")
+        since = p.get("since_session")
+        print(f"  applied {msg} (s{since}+)")
 
     _save(args.campaign, data)
     msg = f"# done: +{applied_nodes} nodes, +{applied_edges} edges, {skipped} skipped"
@@ -798,6 +1034,7 @@ def main() -> int:
     add_camp(sp)
     sp.add_argument("--type", help="filter by node type")
     sp.add_argument("--at-session", dest="at_session", type=int, default=None)
+    sp.add_argument("--mermaid", action="store_true", help="emit Mermaid flowchart LR diagram")
     sp.set_defaults(func=cmd_list)
 
     sp = sub.add_parser("show")
@@ -811,6 +1048,7 @@ def main() -> int:
                     help="repeat for multiple seeds")
     sp.add_argument("--hops", type=int, default=2)
     sp.add_argument("--at-session", dest="at_session", type=int, default=None)
+    sp.add_argument("--mermaid", action="store_true", help="emit Mermaid flowchart LR diagram")
     sp.set_defaults(func=cmd_subgraph)
 
     sp = sub.add_parser("scene-context")
@@ -820,16 +1058,29 @@ def main() -> int:
     sp.add_argument("--threads", help="comma-separated thread node ids")
     sp.add_argument("--hops", type=int, default=2)
     sp.add_argument("--at-session", dest="at_session", type=int, default=None)
+    sp.add_argument("--mermaid", action="store_true", help="emit Mermaid flowchart LR diagram")
     sp.set_defaults(func=cmd_scene_context)
 
     sp = sub.add_parser("extract",
-        help="pattern-match session-log against verb_table_seed.yaml; propose edges "
-             "with verbatim source anchors (LLM-free)")
+        help="extract relationship proposals from session logs (deterministic default, or --llm Hydrogen pass)")
     add_camp(sp)
     sp.add_argument("--write", metavar="FILE",
-        help="write proposals as JSON for later --apply review")
+        help="write proposals as JSON for later --apply / extract-apply review")
+    mode_grp = sp.add_mutually_exclusive_group()
+    mode_grp.add_argument("--deterministic", action="store_true",
+        help="deterministic verb-table extraction (default mode)")
+    mode_grp.add_argument("--llm", action="store_true",
+        help="run lightweight LLM extraction (uses AGY Hydrogen)")
+    sp.add_argument("--model",
+        help="override model passed with --llm (default: $AGY_GM_LIGHT_MODEL or 'hydrogen')")
     sp.add_argument("--last-session-only", action="store_true",
         help="only scan the last ## Session N block of session-log.md")
+    sp.add_argument("--apply", action="store_true",
+        help="auto-apply proposals at/above --min-confidence straight into graph.json")
+    sp.add_argument("--min-confidence", choices=["low", "medium", "high"], default="high",
+        help="(with --apply) lowest confidence tier to auto-apply (default: high)")
+    sp.add_argument("--no-auto-nodes", action="store_true",
+        help="(with --apply) skip edges referencing unknown nodes")
     sp.set_defaults(func=cmd_extract)
 
     sp = sub.add_parser("extract-apply",

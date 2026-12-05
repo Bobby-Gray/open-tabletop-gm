@@ -36,7 +36,7 @@ class TableDisciplineTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        text = (ROOT / "skills" / "gm" / "SKILL.md").read_text(encoding="utf-8")
         start = text.index("**Table discipline:**")
         cls.block = text[start:text.index("\n\n**", start + 10)]
 

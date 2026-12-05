@@ -123,23 +123,26 @@ steering_notes: >
 
 revision_log: []
 
-# --- STRUCTURED ARC (imported campaigns, populated by /gm import) ---
+# --- STRUCTURED ARC POINTER (imported campaigns, populated by /gm import) ---
+# Structured campaigns keep only this lightweight window inline. The full
+# act/chapter tree lives in arc.md (and source/1.1.md [§ p.XX-YY] chapters)
+# so it stays out of the hot path at /gm load. Read arc.md only when advancing
+# chapters or answering a broad-arc question.
 # type: structured
 # source: "<title>"
-# structure: linear   # linear | hub-and-spoke | faction-web
+# structure: linear      # linear | hub-and-spoke | faction-web
+# arc_file: arc.md
 # current_act: 1
-# current_chapter: "<chapter name>"
-# acts:
-#   - act: 1
-#     title: "<act title>"
-#     chapters:
-#       - id: "1.1"
-#         title: "<chapter name>"
-#         location: "<primary location>"
-#         key_beats: ["<beat>", "<beat>"]
-#         telegraph_scene: "<setup scene>"
-#         branching_notes: "<how player choices can vary>"
-#         status: current
+# current_chapter: "1.1"
+# current_chapter_detail:
+#   id: "1.1"
+#   title: "<chapter name>"
+#   location: "<primary location>"
+#   source_ref: "source/1.1.md"
+#   key_beats: ["<beat>", "<beat>"]
+#   telegraph_scene: "<setup scene>"
+#   branching_notes: "<how player choices can vary>"
+# next_chapter: "1.2"      # so the GM can foreshadow without loading arc.md
 # outstanding_beats: ["<beat>"]
 # steering_notes: >
 #   <How to guide players toward outstanding beats without forcing.>
@@ -150,8 +153,9 @@ revision_log: []
 *(leave empty until the first arc completes)*
 
 ## Session Flags
-*(tutor_mode, autorun, autorun_interval, roll_mode, tts_voice, sfx_languages — session-scoped flags set via /gm commands or by the display companion)*
+*(tutor_mode, autorun, autorun_interval, roll_mode, tts_voice, sfx_languages, autosave — session-scoped flags set via /gm commands or by the display companion)*
 *(roll_mode: `players` (default — players roll their own PCs; GM waits) or `auto` (GM rolls everything openly). See SKILL.md → Dice convention.)*
+*(autosave: `on|off` — default `on`. Governs the behind-the-scenes continuity checkpoint on agent Stop. Toggle with `/gm autosave on|off`.)*
 
 ## GM Style Notes
 *Distilled calibration for this specific player — read at every /gm load, updated at /gm end only when a genuinely new pattern emerges. A player's explicit style request is written here the moment it is made, replacing any note it contradicts.*
