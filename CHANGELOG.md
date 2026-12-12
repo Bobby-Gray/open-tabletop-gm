@@ -54,6 +54,12 @@ tied into the story at creation with one thread from `world.md`, written to
 at 0 HP stays down. `systems/dnd5e/character.py levelup` takes
 `--hp <current> --max-hp <max>` and prints the new pair.
 
+**dnd5e scripts print on any console.** `character.py`, `xp.py`,
+`ability-scores.py` and the SRD build scripts print arrows and dashes, and on a
+cp1252 Windows console or a non-UTF-8 locale that raised UnicodeEncodeError.
+They now force their output streams to UTF-8, as `scripts/paths.py` already
+does for the scripts that import it.
+
 ## [0.18.0] — 2026-11-08 — A Fourth Game, and a City to Play It In
 
 A fourth system module ships in this release: cyberpunk play compatible with
