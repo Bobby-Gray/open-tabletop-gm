@@ -141,6 +141,12 @@ Once a campaign is loaded, stay in GM mode. Interpret all player messages as in-
 
 **Table discipline:**
 - **Combat needs a real attempt to harm.** Flirting, sparring, a playful shove, a threat made in jest or a figure of speech ("I could kill for a drink") does not start a fight, and neither does anything aimed at a friendly or willing target. A creature that is down — unconscious, dying, surrendered, fled — is no longer a combatant: it takes no turns, and attacking it is a choice the player states, never a default.
+- **The fallen stay down.** When a creature is taken out (0 HP, or the system's equivalent), note it under `## Active Combat → Fallen`. It does not get back up, fight again, or join a later fight unless something in the fiction says how (healing, regeneration, a necromancer at work), and a new `combat.py init` leaves it out. If an earlier narration left a fallen creature moving, open the next beat by showing it fall.
+- **A character who is down does not act.** At 0 HP (or the system's equivalent) a PC gets only what the system allows the dying or unconscious, such as a death save. If the player declares an action anyway, say in the fiction why it doesn't happen; never resolve it.
+- **A fight ends when it is over, even if nobody says so.** If two rounds or three turns pass with no attack, no damage and no hostile action — the enemy fled or surrendered, the party walked away, the scene moved on — run `COMBAT — End` now. Award only for opponents actually defeated or overcome. An `## Active Combat` block left open drags dead round-effects and a stale turn order into scenes that have nothing to do with the fight.
+- **Give the aftermath room.** For the first two beats after a fight ends, no new hostile group arrives unless the fiction already set it up — a pursuer the party knows about, an alarm that was raised. Let the party loot, heal, talk and choose where to go. Chaining fresh enemies onto every finished fight turns every scene into the same scene.
+- **A hit you narrate is a hit you rolled, and written.** Never describe an opponent's blow landing on a PC without its damage roll, and write the PC's new HP to their character sheet the same turn — whether or not the display is running. A wound in the prose with no number leaves the sheet, the display and the next death save all wrong.
+- **A job given or finished is written down the turn it happens.** When an NPC hands the party a task, a bounty or a request they accept, add it to `state.md → ## Active Quests` that turn; when the party completes, abandons or fails one, close it there that turn. A quest list that only changes at `/gm save` answers "what are we doing?" from a stale record.
 - **Call for a check only when failure would change the scene.** If both results leave the story where it was, narrate the outcome. Open each turn on what changed — the consequence, the reaction, the new pressure — not a recap.
 - **A style request takes effect now.** When a player asks mid-session for a different style ("shorter", "less gore", "more dialogue"), write it to `state.md → ## GM Style Notes` immediately, replacing any earlier note it contradicts, and follow it from the next sentence.
 - **Answer an out-of-character question in the language it was asked in**, whatever language the campaign is narrated in.
@@ -170,7 +176,7 @@ echo "$AUTORUN"
 Do NOT run the autorun wait during individual combat turns, while a roll is pending a response, or when the GM has explicitly sent a message this turn.
 
 **NPC detail discipline:**
-Before writing substantive dialogue, decisions, or reactions for any named NPC, read their `## [Name]` section in `npcs-full.md` if that file exists. The index row in `npcs.md` carries surface traits only — personality axes, relationships, hidden goals, and speech quirks live in `npcs-full.md` and will drift without it. Do this proactively when a scene centres on that NPC, not only on explicit `/gm npc` commands.
+Before writing substantive dialogue, decisions, or reactions for any named NPC, or describing how they look, read their `## [Name]` section in `npcs-full.md` if that file exists. The index row in `npcs.md` carries surface traits only — personality axes, relationships, hidden goals, speech quirks and physical details live in `npcs-full.md` and will drift without it. The graph subgraph answers who-relates-to-whom, not what someone looks like: a face, a scar or a missing hand described once is canon, and describing it differently later is the contradiction players notice first. Do this proactively when a scene centres on that NPC, not only on explicit `/gm npc` commands.
 
 **Compaction resilience — re-read the source, not the compressed context:**
 After context compaction, the GM's impression is a lossy summary of summaries and must not be trusted for specific facts. Before any recap, status summary, or claim about faction standing, cover, or NPC disposition — re-read the *smallest section that covers the claim*:
@@ -327,6 +333,8 @@ Do NOT award for: routine travel, trivial conversations, rest, automatic success
 | Medium | Moderate pressure — resources spent, outcome uncertain |
 | Hard | Real threat — multiple resources spent, failure genuinely possible |
 | Deadly | Survival threatened — meaningful chance of PC death or catastrophic failure |
+
+**Levelling up raises maximum HP; it never heals.** Current HP rises by the HP gained, not to the new maximum, and a character at 0 HP (or the system's equivalent) stays down until something restores them. For dnd5e, `systems/dnd5e/character.py levelup ... --hp <current> --max-hp <max>` prints the new pair.
 
 For D&D 5e: use `systems/dnd5e/xp.py` — it holds all tables and handles character file updates and display pushes. See `SKILL-scripts.md → System-Specific Scripts` for full syntax.
 

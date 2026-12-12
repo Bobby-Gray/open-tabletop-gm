@@ -147,7 +147,8 @@ Each player message during an active session:
 2. Resolve the action narratively
 3. If dice are needed: read `scripts/general.md` → run `dice.py` → narrate result
 4. If display running: send narration via `send.py` (bundle all stat flags in one call)
-5. If HP/conditions/slots changed: update display with the relevant `push_stats.py` partial flags
+5. If HP/conditions/slots changed: write them to the character sheet this turn (display or not), then, if the display is running, update it with the relevant `push_stats.py` partial flags
+6. If an NPC handed out a job, or one was completed, abandoned or failed: update `state.md → ## Active Quests` now, not at `/gm save`
 
 **Do not read scripts/general.md unless a roll is needed. Do not read scripts/startup.md unless sending to display.**
 
@@ -157,7 +158,7 @@ Each player message during an active session:
 
 1. Read `<skill-base>/scripts/combat.md`
 2. Collect combatants: name, HP, AC, type (pc/npc), and the system's initiative stat (`dex_mod` for dnd5e, `perception` for pf2e, `dex` for brp, `dex_mod` for cwn — see the table in `scripts/combat.md`)
-3. Run `combat.py init '<JSON>' -c <campaign>` → store STATE_JSON in `state.md → ## Active Combat`
+3. Run `combat.py init '<JSON>' -c <campaign>` → store STATE_JSON in `state.md → ## Active Combat`, with a `Fallen:` line beneath it. Leave anything already on a previous fight's `Fallen` line out of the JSON.
 4. If display running: push turn order via `push_stats.py --turn-order`
 5. Enter COMBAT state
 
@@ -166,12 +167,16 @@ Each player message during an active session:
 Each turn in combat:
 1. Run `combat.py attack ... -c <campaign>` or `dice.py ... --vs attack|save|check -c <campaign>` as needed (scripts/combat.md already in context)
 2. Run `tracker.py effect tick` for the active combatant
-3. If display running: update HP, conditions, turn pointer via `push_stats.py`
-4. If display running: send narration via `send.py`
+3. Write every HP change to the character sheet (PCs) or the `## Active Combat` block (opponents) this turn. A creature taken out goes on the `Fallen:` line.
+4. If display running: update HP, conditions, turn pointer via `push_stats.py`
+5. If display running: send narration via `send.py`
+6. If two rounds or three turns have passed with no attack, damage or hostile action, the fight is over: go to `COMBAT — End`.
 
 ## COMBAT — End
 
-1. Run `tracker.py clear`
+Run this when every opponent is fallen, fled or surrendered, or the fight went quiet.
+
+1. Confirm each PC's current HP is on their character sheet; run `tracker.py clear`
 2. Clear turn order: `push_stats.py --turn-clear`
 3. Narrate aftermath, award XP (read `scripts/character.md` for `xp.py`)
 4. Clear `## Active Combat` in state.md
@@ -221,6 +226,7 @@ Default to `Step by step` if the question is dismissed. Either path lands in the
 2. Follow character creation procedure from `systems/<system>/system.md`
 3. Run `ability-scores.py` and `character.py calc`
 4. Write character file; mirror to global roster; record name in registry (see step 1)
+5. **Tie the character into the story.** Read `world.md` (adventure nodes, factions, NPCs) and pick one thread that connects to this character's pillar, background or role: someone who knows them, a faction that wants what they have, a place their past runs through. Write it as one line in the sheet's `## Character Pillar → Active hooks` and add it to `state.md → ## Open Threads & Rumours`, then make it surface in their first session. It is a connection in the world, not a new fact about the character: it never contradicts what the player wrote, and with no pillar it builds on background and role alone (the pillar itself stays blank). A character the story never reaches for drifts through the campaign as a passenger.
 
 ---
 
