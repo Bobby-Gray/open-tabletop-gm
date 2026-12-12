@@ -45,7 +45,7 @@ Expected output:
 
 ```
 API key source: file:/Users/you/.config/open-tabletop-gm/tts.key
-Model: gemini-2.5-flash-preview-tts
+Model: gemini-3.8-flash-tts
 Voice: Enceladus
 Text:  'Hello, narrator voice test. The torchlit hall awaits.'
 Calling Gemini Flash TTS…
