@@ -279,6 +279,19 @@ def do_calc(args: list[str]):
     print()
 
 
+def hp_after_level(current: int, max_hp: int, gain: int) -> tuple[int, int]:
+    """(current, max) after a level's max-HP gain.
+
+    Current HP rises by the gain, capped at the new maximum. A character at
+    0 HP stays at 0: levelling up raises the ceiling, it does not heal, and a
+    dying or stable character is still down.
+    """
+    new_max = max(1, max_hp + gain)
+    if current <= 0:
+        return 0, new_max
+    return min(new_max, current + max(0, gain)), new_max
+
+
 def do_levelup(args: list[str]):
     cls = args[args.index("--class") + 1].lower() if "--class" in args else "fighter"
     from_lvl = int(args[args.index("--from") + 1]) if "--from" in args else 1
@@ -297,8 +310,17 @@ def do_levelup(args: list[str]):
         hp_gained = hp_roll + con_mod_val
         print(f"  HP gained: d{hd}({hp_roll}) + CON({fmt(con_mod_val)}) = {hp_gained}")
     else:
-        avg = (hd // 2 + 1) + con_mod_val
-        print(f"  HP gained (avg): {avg}  ({hd//2+1} + CON {fmt(con_mod_val)})")
+        hp_gained = (hd // 2 + 1) + con_mod_val
+        print(f"  HP gained (avg): {hp_gained}  ({hd//2+1} + CON {fmt(con_mod_val)})")
+
+    if "--hp" in args and "--max-hp" in args:
+        cur = int(args[args.index("--hp") + 1])
+        old_max = int(args[args.index("--max-hp") + 1])
+        new_cur, new_max = hp_after_level(cur, old_max, hp_gained)
+        print(f"  HP: {cur}/{old_max} → {new_cur}/{new_max}"
+              + ("  (at 0 HP: still down, levelling up heals nothing)" if cur <= 0 else ""))
+    else:
+        print("  Current HP rises by the same amount (never to full); a character at 0 HP stays at 0.")
 
     print(f"  XP threshold for level {to_lvl}: {XP_THRESHOLDS.get(to_lvl, 'MAX')}")
     print()

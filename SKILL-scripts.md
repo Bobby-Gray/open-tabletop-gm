@@ -349,7 +349,8 @@ python3 <skill-base>/systems/dnd5e/character.py calc --class fighter --level 1 \
     --proficient STR CON Athletics Intimidation
 
 # Level up
-python3 <skill-base>/systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2
+python3 <skill-base>/systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2 \
+    [--hp 9 --max-hp 12]   # prints the new current/max: current rises by the gain, 0 HP stays 0
 
 # SRD lookup
 python3 <skill-base>/systems/dnd5e/lookup.py spell "fireball"

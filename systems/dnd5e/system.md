@@ -91,7 +91,7 @@ python3 systems/dnd5e/character.py calc --class cleric --level 1 \
     --race dwarf --subrace hill-dwarf \
     STR=15 DEX=10 CON=14 INT=9 WIS=13 CHA=11
 
-python3 systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2
+python3 systems/dnd5e/character.py levelup --class fighter --from 1 --hp-roll 7 --con-mod 2 --hp 9 --max-hp 12
 python3 systems/dnd5e/character.py xp --level 1 --gained 150
 ```
 
