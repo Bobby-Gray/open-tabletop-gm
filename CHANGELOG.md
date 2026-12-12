@@ -12,6 +12,48 @@ This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](htt
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-12 — Fights That End, and a Record That Keeps Up
+
+Two fixes shared with claude-dnd-skill, one with a deadline, and a set of
+table rules for ways a campaign drifts while every script works. Each script
+change carries a test that fails with the defect put back; the table rules are
+prose the GM follows, so their guard is on the prose and on the template
+sections it writes to.
+
+**Narration audio past December 18.** Google shuts down
+`gemini-2.5-flash-preview-tts` on 2026-12-18. The default is now
+`gemini-3.8-flash-tts`, and because the 3.8 models answer with a complete WAV
+file (`audio/wav`) where the old one sent bare PCM, `display/tts.py` unwraps the
+WAV to its samples, passes bare PCM through, and refuses any other sample
+format instead of playing noise.
+
+**A text-less `send.py` call no longer hangs.** Under Claude Code a script's
+stdin is a socket that never closes, and `send.py` read any non-terminal stdin
+to EOF, so a bare `--milestone-award` or `--milestone-spend` never returned. A
+pipe or heredoc is still read in full; anything else is read only for what
+arrives within a short wait, and a content flag with no body ends in the
+existing abort.
+
+**Fights end, and the fallen stay down.** A fight with two rounds or three
+turns of no attack, damage or hostile action goes to `COMBAT — End`. A
+creature taken out goes on a `Fallen:` line under `## Active Combat` and is
+left out of the next `combat.py init`. A character who is down gets only what
+the system allows the dying. The two beats after a fight get no new hostile
+group unless the fiction already set one up.
+
+**The record keeps up with play.** HP reached the character sheet only at
+`/gm save` and went to the display "if display running"; every HP change is
+now written to the sheet the turn it happens, and `COMBAT — End` confirms it.
+A job an NPC hands out, or one the party finishes, changes
+`## Active Quests` that turn. An NPC's `npcs-full.md` entry is read before
+describing how they look, not only before their dialogue. A new character is
+tied into the story at creation with one thread from `world.md`, written to
+`Active hooks` and `## Open Threads & Rumours`.
+
+**Levelling up never heals.** Current HP rises by the HP gained and a character
+at 0 HP stays down. `systems/dnd5e/character.py levelup` takes
+`--hp <current> --max-hp <max>` and prints the new pair.
+
 ## [0.18.0] — 2026-11-08 — A Fourth Game, and a City to Play It In
 
 A fourth system module ships in this release: cyberpunk play compatible with
