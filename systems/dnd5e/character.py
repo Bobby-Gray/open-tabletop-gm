@@ -24,6 +24,16 @@ Usage:
 """
 
 import sys
+
+# Force UTF-8 on the output streams, as scripts/paths.py does for the scripts
+# that import it: this file prints non-ASCII (arrows, dashes, check marks),
+# which raises UnicodeEncodeError on a cp1252 Windows console or a non-UTF-8
+# locale. A no-op where the stream is already UTF-8.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:      # not a TextIOWrapper (pytest capture, a pipe, ...)
+        pass
 import re
 
 
