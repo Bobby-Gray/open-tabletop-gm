@@ -12,6 +12,16 @@ This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](htt
 
 ## [Unreleased]
 
+**A reaction comes before the result it changes.** Opponents' turns are
+resolved inside the GM's reply, so a player never got a moment to use a
+reaction their system gives them. A reaction a player readies, in any words,
+now goes on a `Readied:` line under `## Active Combat` for the fight, and the
+GM applies it before narrating the hit or effect it would change; the combat
+turn checks the line first. With `roll_mode: players` an unreadied one that
+would change a hit is offered once. `systems/dnd5e/system.md` gives the numbers
+for Shield, Counterspell (2014 and 2024), Hellish Rebuke, Uncanny Dodge,
+Deflect Missiles / Deflect Attacks, Feather Fall and Slow Fall.
+
 **The GM is told which lines it keeps repeating.** A model shown its own
 recent replies re-describes the same scene: the same gesture, the same smell,
 the same NPC line, reply after reply. `repeat_penalty` works inside one

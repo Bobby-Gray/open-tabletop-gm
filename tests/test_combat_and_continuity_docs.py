@@ -57,6 +57,22 @@ class CombatRuleTests(unittest.TestCase):
         cls.turn = _section(branches, "## COMBAT — Turn")
         cls.end = _section(branches, "## COMBAT — End")
 
+    def test_the_turn_checks_the_readied_line_before_a_hit_lands(self):
+        self.assertIn("check the `Readied:` line in `## Active Combat`", self.turn)
+
+    def test_dnd5e_gives_each_reactions_numbers(self):
+        dnd = (ROOT / "systems" / "dnd5e" / "system.md").read_text(encoding="utf-8")
+        table = dnd[dnd.index("## Reactions"):dnd.index("## Death Saves")]
+        self.assertIn("one reaction per round", table)
+        for name, number in (("Shield", "AC +5"), ("Counterspell", "DC 10 + the spell's level"),
+                             ("Hellish Rebuke", "2d10 fire"), ("Uncanny Dodge", "halved"),
+                             ("Deflect Attacks", "1d10 + DEX modifier + Monk level"),
+                             ("Feather Fall", "no falling damage"), ("Slow Fall", "5 × Monk level")):
+            self.assertIn(name, table)
+            self.assertIn(number, table)
+        self.assertIn("2014: a spell of the slot's level or lower fails", table)
+        self.assertIn("2024: the caster makes a CON save", table)
+
     def test_a_quiet_fight_is_closed(self):
         self.assertIn("A fight ends when it is over", self.skill)
         self.assertIn("two rounds or three turns have passed with no attack", self.turn)
