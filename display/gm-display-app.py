@@ -161,16 +161,21 @@ _rate_buckets: dict[str, list] = {}
 _rate_lock = threading.Lock()
 _RATE_WINDOW = 60    # seconds
 _RATE_MAX    = 20    # requests per window per IP
+# A phone roll writes to the GM's input like a move, so it is limited like
+# one, in a bucket of its own so that rolling never refuses the player's
+# next move.
+_ROLL_RATE_MAX = 30
+_roll_rate_buckets: dict = {}
 
 
-def _rate_ok(ip: str) -> bool:
+def _rate_ok(ip: str, buckets: dict = _rate_buckets, limit: int = _RATE_MAX) -> bool:
     now = _time.time()
     with _rate_lock:
-        bucket = [t for t in _rate_buckets.get(ip, []) if now - t < _RATE_WINDOW]
-        if len(bucket) >= _RATE_MAX:
+        bucket = [t for t in buckets.get(ip, []) if now - t < _RATE_WINDOW]
+        if len(bucket) >= limit:
             return False
         bucket.append(now)
-        _rate_buckets[ip] = bucket
+        buckets[ip] = bucket
     return True
 
 
@@ -350,6 +355,35 @@ def _staged_snapshot() -> dict:
     return {k: {"text": v["text"], "ready": v["ready"]} for k, v in _staged.items()}
 
 
+_queue_file_lock = threading.Lock()
+
+
+def _queue_append(content: str) -> None:
+    """Add lines to .input_queue, one entry per line.
+
+    Appending rather than overwriting keeps every entry that lands before the
+    GM drains the file: a phone roll and a typed action, or two fired actions.
+    The GM's loop takes the file as soon as it exists, so it never exists
+    without its lines: a new queue is written aside and moved into place, and
+    an existing one gets the lines in a single append. The lock keeps two
+    requests from writing at once and fusing their lines.
+    """
+    data = content.encode("utf-8")
+    with _queue_file_lock:
+        try:
+            fd = os.open(QUEUE_FILE, os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0))
+        except FileNotFoundError:
+            fresh = QUEUE_FILE + ".new"
+            with open(fresh, "wb") as f:
+                f.write(data)
+            os.replace(fresh, QUEUE_FILE)
+            return
+        try:
+            os.write(fd, (b"\n" if os.fstat(fd).st_size else b"") + data)
+        finally:
+            os.close(fd)
+
+
 def _check_auto_trigger() -> None:
     """Move staged-and-ready actions into the DM-gated queue file (.input_queue).
 
@@ -368,12 +402,10 @@ def _check_auto_trigger() -> None:
             return
         char_names = list(_staged.keys())
         lines      = [f'[{c}]: {e["text"]}' for c, e in _staged.items()]
-        content    = "\n".join(lines)
         _staged.clear()
 
     try:
-        with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-            f.write(content)
+        _queue_append("\n".join(lines))
     except Exception:
         char_names = []
 
@@ -2184,7 +2216,9 @@ def player_dice():
 
     Rolls server-side (secrets.randbelow → uniform, non-spoofable), broadcasts
     a dice-typed entry on the feed, and returns the result so the phone can
-    finish its slot-machine animation on the real value.
+    finish its slot-machine animation on the real value. A roll that answers
+    no pending /dice-request also goes to the GM's queue at once as
+    `[<Character>] (roll): <text>`.
     """
     if not _token_ok():
         return "Forbidden", 403
@@ -2194,8 +2228,15 @@ def player_dice():
     spec      = str(data.get("spec", "1d20")).strip().lower()
     modifier  = int(data.get("modifier", 0) or 0)
     adv       = str(data.get("advantage", "normal")).strip().lower()
-    label     = re.sub(r"[`\\$]", "", str(data.get("label", ""))[:60]).strip()
+    # The roll text can go into the GM's input (the queue, or a --dice-request
+    # --wait), so the label is cleaned exactly like a typed action's text.
+    label     = _sanitize_input(str(data.get("label", ""))[:60])
     req_id    = str(data.get("request_id", "")).strip()[:24]
+    # The phone's name field is free text: use the party's spelling, matched in
+    # any case as a request roll is, so the roll reads and queues under it.
+    with _stats_lock:
+        known = {p["name"] for p in _current_stats.get("players", [])}
+    character = next((k for k in known if k.lower() == character.lower()), character)
 
     m = re.fullmatch(r"(\d{1,2})d(\d{1,3})", spec)
     if not m:
@@ -2263,6 +2304,23 @@ def player_dice():
                         _dice_pending.pop(req_id, None)
     if pending_changed:
         _broadcast({"dice_pending": _dice_pending_snapshot()})
+
+    # A roll that answered a pending request already reaches the GM through
+    # the request's wait; any other roll goes to the GM's queue at once, where
+    # check_input.py reads it and it wakes the autorun wait like a move.
+    # It goes into the GM's input, so it passes the checks a typed action
+    # passes, and it is one party member's, never "Everybody": with no party
+    # pushed yet, nothing is queued. A device queues at most _ROLL_RATE_MAX
+    # rolls a minute. The roll is already on the feed, so a failed queue write
+    # must not turn it into an error on the phone.
+    member = bool(known) and _char_ok(character, known) and character != "Everybody"
+    if (not pending_changed and member
+            and _device_ok(request.headers.get("X-DND-Device", ""), request.remote_addr) == "approved"
+            and _rate_ok(request.remote_addr or "?", _roll_rate_buckets, _ROLL_RATE_MAX)):
+        try:
+            _queue_append(f"[{character}] (roll): {text}")
+        except OSError as e:
+            print(f"[dice] could not queue the roll for the GM: {e}", file=sys.stderr)
 
     return jsonify({
         "character": character,
@@ -2635,18 +2693,21 @@ def submit_now():
     """
     if not _token_ok():
         return "Forbidden", 403
-    try:
-        content = open(QUEUE_FILE, encoding="utf-8").read()
-        os.unlink(QUEUE_FILE)
-    except FileNotFoundError:
-        return "No queue", 204
-    except Exception:
-        return "Error", 500
-    try:
-        with open(TRIGGER_FILE, "w", encoding="utf-8") as f:
-            f.write(content)
-    except Exception:
-        return "Error", 500
+    # Under the queue's lock, so no roll or move this process appends lands
+    # between the read and the unlink, in a file about to be deleted.
+    with _queue_file_lock:
+        try:
+            content = open(QUEUE_FILE, encoding="utf-8").read()
+            os.unlink(QUEUE_FILE)
+        except FileNotFoundError:
+            return "No queue", 204
+        except Exception:
+            return "Error", 500
+        try:
+            with open(TRIGGER_FILE, "w", encoding="utf-8") as f:
+                f.write(content)
+        except Exception:
+            return "Error", 500
     return "", 204
 
 

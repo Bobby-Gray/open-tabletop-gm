@@ -78,6 +78,20 @@ class Dnd5eUnchangedTests(unittest.TestCase):
                          "5e ties go to the higher DEX modifier")
         self.assertNotIn("initiative_label", state[0])
 
+    def test_a_combatant_who_starts_hurt_keeps_its_maximum(self):
+        # `init` overwrote max_hp with the current hp, so anyone who entered
+        # a fight wounded (a character, or a creature hit before initiative)
+        # showed as full: 5/5 instead of 5/12.
+        hurt = [dict(PARTY_5E[0], hp=5, max_hp=12), PARTY_5E[1]]
+        with dice(11, 9):
+            code, out, _ = run_main("init", json.dumps(hurt))
+        self.assertEqual(code, 0)
+        self.assertIn("5/12", out)
+        state = {c["name"]: c for c in json.loads(out.split("STATE_JSON: ", 1)[1])}
+        self.assertEqual((state["Flerb"]["hp"], state["Flerb"]["max_hp"]), (5, 12))
+        # No max_hp given: the current hp is the maximum, as before.
+        self.assertEqual(state["Goblin"]["max_hp"], 7)
+
     def test_attack_output_is_the_pre_table_output(self):
         with dice(14, 5):
             code, out, _ = run_main("attack", "--atk", "5", "--ac", "15", "--dmg", "1d8+3")

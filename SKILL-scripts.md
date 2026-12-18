@@ -51,6 +51,7 @@ python3 <skill-base>/scripts/dice.py d20+4 --vs save --dc 18 --system pf2e
 python3 <skill-base>/scripts/combat.py init '<JSON>' -c <campaign>
 # dnd5e JSON: [{"name":"Aldric","dex_mod":1,"hp":134,"ac":20,"type":"pc"}, ...]
 # pf2e uses "perception", brp uses "dex" in place of "dex_mod"; cwn uses "dex_mod" with a d8
+# Anyone already hurt: give current "hp" and "max_hp" (e.g. "hp":5,"max_hp":12), or the tracker shows 5/5
 
 # Reprint tracker from saved state
 python3 <skill-base>/scripts/combat.py tracker '<JSON>' <round_num>

@@ -12,6 +12,48 @@ This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](htt
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-18 — Rolls That Reach the GM, and a Date Line That Posts
+
+Five fixes, four of them shared with claude-dnd-skill. Each carries a test
+that fails with the defect put back.
+
+**A roll made on a phone reaches the GM.** The phone's dice pad put the roll
+on the display, but the GM's loop reads only `.input_queue`, so a roll made
+without a `--dice-request` never reached the GM. It now arrives as
+`[<Char>] (roll): <text>` with the queued moves and wakes the autorun wait
+like a move, and `SKILL.md` says how to read it. The queue is appended to:
+staged moves used to overwrite whatever was already waiting there. A roll is
+queued only for a party member, from an approved device, at most 30 a minute
+in a limit of its own, and its label is cleaned like a typed action. The PTY
+wrapper accepts the roll line, and past its caps keeps the newest lines
+instead of dropping the whole queue.
+
+**An autorun wait pushed aside says so.** With two GM sessions on one display
+each restart knocked the other out, and the older wait exited as if it had
+timed out, so the two took turns taking player moves. A replaced wait now
+prints `[autorun] superseded by another GM loop`, exits 3, and leaves the
+queue to the newer one; `SKILL.md` tells the GM to stop and say so.
+
+**The date line posts.** `calendar.py` posts the new date after `advance`,
+`rest`, `set` and `time`, but the call raised a TypeError that a bare except
+swallowed, so it never reached the display. It now posts, within 3 seconds or
+not at all. `tracker.py`'s announcements, broken the same way, are removed
+rather than fixed: the GM tracks enemies with it too, so they would have
+posted an enemy's conditions to the players' feed.
+
+**The Gemini API key stays out of logs.** `display/tts.py` sent the key in the
+URL (`?key=`), which proxies and servers write to their logs. It now goes in
+the `x-goog-api-key` header, which is not carried over to a redirect.
+
+**A combatant who starts a fight hurt keeps its maximum.** `combat.py init`
+set every combatant's `max_hp` to its current `hp`, so anyone who entered a
+fight wounded showed as full. A `max_hp` in the JSON is now kept, and the
+fight-start step says to pass it.
+
+Tests that run `calendar.py` and `tracker.py` now use a copy of `scripts/`
+beside stand-in display scripts, so they never post into a display running on
+the same machine.
+
 ## [0.19.0] — 2026-12-12 — Fights That End, and a Record That Keeps Up
 
 Two fixes shared with claude-dnd-skill, one with a deadline, and a set of

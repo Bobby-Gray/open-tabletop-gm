@@ -159,6 +159,8 @@ At the start of each turn, run `check_input.py` before processing the player's m
 
 A line wrapped in double brackets — e.g. `[[Narration length for this turn: aim for ~250 words…]]` — is **not** a player action; it is a directive from the display's Narration slider. Treat it as a hard length budget for **this turn's** narration: write to roughly that word count, trimming description and pacing to fit, and never pad to reach it. The remaining `[Char]: …` lines are the actual player actions. (If the only thing returned is the `[[…]]` directive with no action lines, treat it as no player input.)
 
+A line `[<Char>] (roll): <text>` is a roll that player made on their own device without a `--dice-request`, e.g. `[Aldric] (roll): Aldric rolls 1d20+3: [14] +3 = 17 — Perception`. It arrives with the queued moves and, under autorun, wakes the wait like a move. If it answers something in play (the action it came with, a check the player announced, a roll you asked for out loud), resolve it as that roll; if not, ask what it was for before you use it. A roll you asked for with `send.py --dice-request` for named characters is never queued: it reaches you through that request's `--wait`. One for a `--character any` request, which `--wait` can't track, comes as a `(roll)` line: resolve it as the roll you asked for.
+
 **Autorun mode** (`autorun: true` in `state.md → ## Session Flags`):
 
 When autorun is active, Claude drives the turn loop — no GM Enter required. After completing each response, run this blocking wait as the very last Bash call:
@@ -170,7 +172,8 @@ echo "$AUTORUN"
 ```
 
 - If `AUTORUN` is non-empty: treat it as the player action for the next turn. Process immediately.
-- If `AUTORUN` is empty (timeout after 9 min): silently restart the wait — do not print anything.
+- If the wait you started most recently prints `[autorun] superseded by another GM loop`, don't restart it and don't run `check_input.py` until the other session has stopped; tell the player another GM session has this display.
+- If `AUTORUN` is empty and no such line was printed (timeout after 9 min): silently restart the wait — do not print anything.
 - If the GM sends a message mid-wait: the Bash is interrupted. Before processing the GM's message, run `check_input.py` once. If it returns content, that is queued player input that arrived during the gap — treat it as part of this turn alongside the GM's message. After resolving the turn, restart the wait if `autorun: true` is still in state.md.
 
 Do NOT run the autorun wait during individual combat turns, while a roll is pending a response, or when the GM has explicitly sent a message this turn.

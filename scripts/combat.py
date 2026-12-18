@@ -7,7 +7,9 @@ Usage:
         Orders all combatants by the system's initiative rule and prints turn
         order. combatants_json: JSON array of
         {"name": str, "hp": int, "ac": int, "type": "pc"|"npc", <stat>}
-        where <stat> is the system's initiative statistic:
+        plus "max_hp" for anyone who starts the fight below full HP (without
+        it, max_hp is taken to be hp), where <stat> is the system's
+        initiative statistic:
             dnd5e  "dex_mod"     d20 + DEX modifier
             pf2e   "perception"  d20 + Perception modifier; give a combatant
                                  "init_mod" (and "init_label") to roll another
@@ -465,9 +467,10 @@ def main(argv: list) -> int:
     try:
         if cmd == "init":
             combatants = json.loads(argv[1])
-            # Store max_hp
+            # A combatant who enters the fight hurt keeps its maximum: `hp` is
+            # where it stands now, `max_hp` (when given) is what it heals to.
             for c in combatants:
-                c["max_hp"] = c["hp"]
+                c.setdefault("max_hp", c["hp"])
             ordered = initiative_order(combatants, system)
             print_tracker(ordered)
             print("Initiative rolls:" if _rules(system)["die"] else "Initiative order:")
