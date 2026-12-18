@@ -109,7 +109,17 @@ class LogTests(unittest.TestCase):
     def test_with_no_campaign_the_display_folders_log(self):
         with tempfile.TemporaryDirectory() as td:
             path, camp = loop.log_path(str(Path(td) / ".campaign"))
-        self.assertEqual((path, camp), (loop.LOG_FILE, None))
+            self.assertEqual((Path(path).resolve(), camp), ((Path(td) / "text_log.json").resolve(), None))
+        # In the skill, the display folder is the module's own.
+        self.assertEqual(Path(loop.log_path()[0]).resolve().parent, Path(loop.LOG_FILE).resolve().parent)
+
+    def test_the_location_comes_from_the_shared_helper(self):
+        """One place knows where the log is: scripts/paths.display_log_file,
+        which gm-display-app.py's choice is mirrored in and GM Help and
+        dice_player.py use too."""
+        import inspect  # noqa: PLC0415
+        self.assertIn("display_log_file(display_dir)", inspect.getsource(loop.log_path))
+        self.assertNotIn("campaign_dir(", inspect.getsource(loop.log_path))
 
     def test_no_log_no_directive(self):
         self.assertEqual(loop.directive("/nonexistent/text_log.json", "/nonexistent/.campaign"), "")
