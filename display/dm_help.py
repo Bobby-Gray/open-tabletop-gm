@@ -37,6 +37,7 @@ _SCRIPTS_DIR = _DISPLAY_DIR.parent / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 from paths import campaigns_dir as _campaigns_dir
+from paths import display_log_file as _display_log_file
 
 CAMPAIGNS_DIR = _campaigns_dir()
 
@@ -60,18 +61,22 @@ def release_lock() -> None:
 
 
 def get_recent_display(n: int = 10) -> str:
-    """Return the last n display blocks as labelled text, skipping previous tutor blocks."""
-    if not LOG_FILE.exists():
+    """Return the last n display blocks as labelled text, skipping previous tutor blocks.
+
+    Read from where gm-display-app.py writes the log (paths.display_log_file):
+    the active campaign's folder, or the display folder when none is set."""
+    log_file = _display_log_file(_DISPLAY_DIR)
+    if not log_file.exists():
         return ""
     try:
-        data = json.loads(LOG_FILE.read_text(encoding="utf-8"))
+        data = json.loads(log_file.read_text(encoding="utf-8"))
     except Exception:
         return ""
-    recent = data[-n:] if len(data) >= n else data
+    # Lines without text (an effect card) are not scene: leave them out
+    # before counting, so they don't take the scene's places.
+    recent = [item for item in data if isinstance(item, dict) and "text" in item][-n:]
     parts = []
     for item in recent:
-        if not isinstance(item, dict) or "text" not in item:
-            continue
         if item.get("tutor"):
             continue  # don't feed prior hints back as scene context
         text = item["text"].strip()

@@ -414,7 +414,7 @@ Close with **Esc**, clicking outside the panel, or the ✕ button.
 
 ### Session replay buffer
 
-The server buffers the last 60 narration chunks to disk (`text_log.json`). Reconnecting browsers — Chromecast drops, tab refreshes — replay the full session history automatically. No narration is lost on reconnect.
+The server buffers the last 60 narration chunks to disk (`text_log.json`). Every browser that connects or reconnects (a Chromecast drop, a tab refresh, a phone waking up) gets them as a replay, which replaces what the page was showing, so a reconnect never duplicates the transcript. Every line carries an id that only grows, and the page remembers the newest one it showed: with Auto Narrate on, a freshly opened page reads none of the replay, and a page that reconnects reads the narration it missed, oldest first, at most the 5 newest blocks logged in the last 10 minutes, since each block is a paid TTS call. A phone that slept reopens the stream when it becomes visible again after more than 10 seconds, when the browser restores it from the back/forward cache, and when the network comes back.
 
 ### GM Help button
 
