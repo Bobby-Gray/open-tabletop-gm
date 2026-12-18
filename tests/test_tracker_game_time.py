@@ -35,6 +35,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _isolated_skill import isolated_skill  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("tracker_under_test", SCRIPTS / "tracker.py")
 tracker = importlib.util.module_from_spec(_spec)
@@ -47,13 +49,12 @@ class TrackerTestBase(unittest.TestCase):
         self.root = pathlib.Path(self._d.name)
         self._orig = tracker._CAMPAIGNS_DIR
         tracker._CAMPAIGNS_DIR = self.root / "campaigns"
-        self._push, self._announce = tracker._push_conditions, tracker._send_announce
+        self._push = tracker._push_conditions
         tracker._push_conditions = lambda *a, **k: None
-        tracker._send_announce = lambda *a, **k: None
 
     def tearDown(self):
         tracker._CAMPAIGNS_DIR = self._orig
-        tracker._push_conditions, tracker._send_announce = self._push, self._announce
+        tracker._push_conditions = self._push
         self._d.cleanup()
 
     def quiet(self, fn, *a, **k):
@@ -154,12 +155,18 @@ class CliTests(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
         self.env = dict(os.environ, GM_CAMPAIGN_ROOT=self._d.name)
+        # A copy of scripts/ with stand-ins for the display scripts: calendar.py
+        # posts the date and tracker.py pushes conditions, and neither may
+        # reach a display running on this machine.
+        self._skill = tempfile.TemporaryDirectory()
+        self.scripts = isolated_skill(pathlib.Path(self._skill.name))
 
     def tearDown(self):
         self._d.cleanup()
+        self._skill.cleanup()
 
     def run_script(self, script, *args):
-        r = subprocess.run([sys.executable, str(SCRIPTS / script), "-c", "c", *args],
+        r = subprocess.run([sys.executable, str(self.scripts / script), "-c", "c", *args],
                            capture_output=True, text=True, encoding="utf-8", env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
