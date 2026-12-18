@@ -139,22 +139,23 @@ def directive_for(phrases: list[str]) -> str:
 def log_path(camp_file: str = CAMP_FILE) -> tuple[str, str | None]:
     """(the log file the display writes, the active campaign or None).
 
-    The same choice as gm-display-app.py's _get_log_file: the campaign's own
-    `text_log.json` while one is active, the display folder's otherwise.
+    The display folder is the one holding `camp_file`. Where its log is comes
+    from scripts/paths.display_log_file, which makes gm-display-app.py's
+    choice for every reader: the campaign's own `text_log.json` while one is
+    active, the display folder's otherwise.
     """
+    display_dir = os.path.dirname(os.path.abspath(camp_file))
     try:
         with open(camp_file, encoding="utf-8") as f:
             campaign = f.read().strip() or None
     except OSError:
         campaign = None
-    if campaign:
-        try:
-            sys.path.insert(0, os.path.join(_DIR, "..", "scripts"))
-            from paths import campaign_dir
-            return str(campaign_dir(campaign) / "text_log.json"), campaign
-        except Exception:
-            pass
-    return LOG_FILE, campaign
+    try:
+        sys.path.insert(0, os.path.join(_DIR, "..", "scripts"))
+        from paths import display_log_file
+        return str(display_log_file(display_dir)), campaign
+    except Exception:
+        return os.path.join(display_dir, "text_log.json"), campaign
 
 
 def directive(log_file: str | None = None, camp_file: str = CAMP_FILE) -> str:
