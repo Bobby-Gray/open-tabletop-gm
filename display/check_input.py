@@ -83,6 +83,22 @@ def _print_entries(entries: list) -> None:
             print(f"[{char}]: {text}")
 
 
+def _loop_directive() -> str:
+    """A [[...]] directive quoting phrases the GM's last replies repeated, or ''.
+    Printed every turn, with or without queued moves: most turns are typed
+    where the GM reads them, not queued."""
+    try:
+        sys.path.insert(0, str(_DIR))
+        from narration_loop import directive
+        return directive()
+    except Exception:
+        return ""   # never let the check cost the turn its input
+
+
+_loop = _loop_directive()
+if _loop:
+    print(_loop)
+
 # Primary: HTTP drain — clears memory and file atomically
 try:
     token = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""

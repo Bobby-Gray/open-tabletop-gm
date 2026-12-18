@@ -12,6 +12,16 @@ This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](htt
 
 ## [Unreleased]
 
+**The GM is told which lines it keeps repeating.** A model shown its own
+recent replies re-describes the same scene: the same gesture, the same smell,
+the same NPC line, reply after reply. `repeat_penalty` works inside one
+generation and does not reach across replies. `display/narration_loop.py` reads
+the display's log, finds 7-word phrases that appear in two of the GM's last
+three replies, and `check_input.py` and `autorun_wait.py` quote them at the
+start of the next turn as a `[[Your last replies repeated these lines…]]`
+directive, which `SKILL.md` tells the GM to honor. It works in any language
+and needs no model.
+
 ## [0.20.0] — 2026-12-18 — Rolls That Reach the GM, and a Date Line That Posts
 
 Five fixes, four of them shared with claude-dnd-skill. Each carries a test
