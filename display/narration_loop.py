@@ -10,7 +10,9 @@ itself does little; quoting the exact phrases it keeps writing works far
 better. So this does not describe the problem: it finds the phrases, in any
 language, and names them.
 
-It reads the display's own log (`text_log.json`), splits it into the GM's
+It reads the display's own log (`text_log.json`: the active campaign's folder,
+or the display folder when no campaign is set, as gm-display-app.py writes
+it), splits it into the GM's
 replies at the player's lines (each turn starts with `send.py --player`), and
 looks for 7-word phrases that appear in at least 2 of the last 3 replies.
 check_input.py and autorun_wait.py hand the result to the GM at the start of
@@ -22,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 
 #: Words in a phrase, the replies looked back over, and how many of them a
 #: phrase must appear in. Seven words clears proper names ("the Temple of the
@@ -133,18 +136,35 @@ def directive_for(phrases: list[str]) -> str:
             "new, and say an NPC's catchphrase once in a scene, not every line.]]")
 
 
-def directive(log_file: str = LOG_FILE, camp_file: str = CAMP_FILE) -> str:
-    """The directive for the display log on disk, or '' (none, or no log)."""
-    try:
-        with open(log_file, encoding="utf-8") as f:
-            log = json.load(f)
-    except (OSError, ValueError):
-        return ""
+def log_path(camp_file: str = CAMP_FILE) -> tuple[str, str | None]:
+    """(the log file the display writes, the active campaign or None).
+
+    The same choice as gm-display-app.py's _get_log_file: the campaign's own
+    `text_log.json` while one is active, the display folder's otherwise.
+    """
     try:
         with open(camp_file, encoding="utf-8") as f:
             campaign = f.read().strip() or None
     except OSError:
         campaign = None
+    if campaign:
+        try:
+            sys.path.insert(0, os.path.join(_DIR, "..", "scripts"))
+            from paths import campaign_dir
+            return str(campaign_dir(campaign) / "text_log.json"), campaign
+        except Exception:
+            pass
+    return LOG_FILE, campaign
+
+
+def directive(log_file: str | None = None, camp_file: str = CAMP_FILE) -> str:
+    """The directive for the display log on disk, or '' (none, or no log)."""
+    found, campaign = log_path(camp_file)
+    try:
+        with open(log_file or found, encoding="utf-8") as f:
+            log = json.load(f)
+    except (OSError, ValueError):
+        return ""
     return directive_for(repeated_phrases(gm_replies(log if isinstance(log, list) else [], campaign)))
 
 

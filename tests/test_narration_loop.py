@@ -89,6 +89,28 @@ class LogTests(unittest.TestCase):
         self.assertIn("incense and rot hangs over the chapel", d)
         self.assertTrue(d.endswith("]]") and "\n" not in d, "one line, like the other directives")
 
+    def test_an_active_campaigns_log_is_read_from_its_folder(self):
+        # The display writes the log into the campaign's folder while one is
+        # active (gm-display-app.py _get_log_file), not into display/.
+        log = (turn("I pray.", INCENSE, camp="mine") + turn("I wait.", "Nothing stirs.", camp="mine")
+               + turn("I pray again.", f"Still {INCENSE}.", camp="mine"))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "campaigns" / "mine").mkdir(parents=True)
+            (root / "campaigns" / "mine" / "text_log.json").write_text(json.dumps(log), encoding="utf-8")
+            (root / ".campaign").write_text("mine", encoding="utf-8")
+            with mock.patch.dict("os.environ", {"GM_CAMPAIGN_ROOT": td}):
+                path, camp = loop.log_path(str(root / ".campaign"))
+                d = loop.directive(camp_file=str(root / ".campaign"))
+        self.assertEqual((Path(path).resolve(), camp),
+                         ((root / "campaigns" / "mine" / "text_log.json").resolve(), "mine"))
+        self.assertIn("incense and rot hangs over the chapel", d)
+
+    def test_with_no_campaign_the_display_folders_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, camp = loop.log_path(str(Path(td) / ".campaign"))
+        self.assertEqual((path, camp), (loop.LOG_FILE, None))
+
     def test_no_log_no_directive(self):
         self.assertEqual(loop.directive("/nonexistent/text_log.json", "/nonexistent/.campaign"), "")
 
@@ -98,13 +120,25 @@ class HandOverTests(unittest.TestCase):
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.d = Path(self._tmp.name)
+        self.d = Path(self._tmp.name) / "display"
+        self.d.mkdir()
         for f in ("check_input.py", "autorun_wait.py", "narration_loop.py"):
             shutil.copy(DISPLAY / f, self.d / f)
+        # The skill's layout: display/ beside scripts/, where paths.py says
+        # which folder a campaign's log is in.
+        (self.d.parent / "scripts").mkdir()
+        shutil.copy(DISPLAY.parent / "scripts" / "paths.py", self.d.parent / "scripts" / "paths.py")
         log = (turn("I pray.", INCENSE) + turn("I wait.", "Nothing stirs.")
                + turn("I pray again.", f"Still {INCENSE}."))
-        (self.d / "text_log.json").write_text(json.dumps(log), encoding="utf-8")
+        # Where the display writes it while campaign "c" is active.
+        root = Path(self._tmp.name) / "data"
+        (root / "campaigns" / "c").mkdir(parents=True)
+        self.log = root / "campaigns" / "c" / "text_log.json"
+        self.log.write_text(json.dumps(log), encoding="utf-8")
         (self.d / ".campaign").write_text("c", encoding="utf-8")
+        self._env = mock.patch.dict("os.environ", {"GM_CAMPAIGN_ROOT": str(root)})
+        self._env.start()
+        self.addCleanup(self._env.stop)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -135,11 +169,11 @@ class HandOverTests(unittest.TestCase):
         self.assertEqual(lines[-1], "[Aldric]: I open the door.")
 
     def test_a_clean_log_adds_nothing(self):
-        (self.d / "text_log.json").write_text(json.dumps(turn("I look.", "A hall.")), encoding="utf-8")
+        self.log.write_text(json.dumps(turn("I look.", "A hall.")), encoding="utf-8")
         self.assertEqual(self.run_script("check_input.py"), "")
 
     def test_a_broken_log_never_costs_the_turn(self):
-        (self.d / "text_log.json").write_text("{not json", encoding="utf-8")
+        self.log.write_text("{not json", encoding="utf-8")
         self.assertEqual(self.run_script("check_input.py"), "")
 
 
