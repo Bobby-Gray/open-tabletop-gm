@@ -78,6 +78,21 @@ def campaign_dir(name: str) -> pathlib.Path:
     return campaigns_dir() / name
 
 
+def display_log_file(display_dir: "str | pathlib.Path") -> pathlib.Path:
+    """The text log the display writes: the active campaign's `text_log.json`
+    while `<display_dir>/.campaign` names one, `<display_dir>/text_log.json`
+    otherwise. The same choice as gm-display-app.py's _get_log_file; anything
+    that reads the log has to make it too, or it reads a stale file."""
+    display_dir = pathlib.Path(display_dir)
+    try:
+        camp = (display_dir / ".campaign").read_text(encoding="utf-8").strip()
+    except OSError:
+        camp = ""
+    if camp:
+        return campaign_dir(camp) / "text_log.json"
+    return display_dir / "text_log.json"
+
+
 def find_campaign(name: str) -> pathlib.Path:
     """Locate a campaign directory, with legacy fallback and optional migration.
 

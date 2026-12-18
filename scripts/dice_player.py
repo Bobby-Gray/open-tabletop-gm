@@ -114,12 +114,18 @@ def _find_resolved_roll(character: str, spec: str, since_ts: float) -> "dict | N
     `<character> rolls <spec>`.
     """
     try:
-        with open(_TEXT_LOG, encoding="utf-8") as f:
+        from paths import display_log_file  # noqa: PLC0415  (scripts/, beside this file)
+        log_path = display_log_file(DISPLAY_DIR)
+    except Exception:
+        log_path = _TEXT_LOG
+    try:
+        with open(log_path, encoding="utf-8") as f:
             log = json.load(f)
     except FileNotFoundError:
         return None
-    # We can't compare timestamps because text_log entries don't carry them —
-    # scan from newest backward and pick the first match.
+    # Entries logged before the display stamped each line's time (`ts`) carry
+    # none, so no timestamp is compared — scan from newest backward and pick
+    # the first match.
     needle = f"{character} rolls {spec}"
     for entry in reversed(log):
         if entry.get("dice") and entry.get("text", "").startswith(needle):

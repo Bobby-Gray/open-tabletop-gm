@@ -12,6 +12,24 @@ This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](htt
 
 ## [Unreleased]
 
+**A reconnect no longer duplicates the feed, and a sleeping phone catches up.**
+Every connection to `/stream` starts with a replay of recent history, and the
+page appended it to what it already showed, so a server restart or a dropped
+connection doubled the transcript; with Auto Narrate on, the replay also asked
+`/tts` for every replayed block at once. The replay now replaces the feed.
+Every logged line carries an `id` that only grows and the time it was logged,
+and the page remembers the newest one it showed: a freshly opened page reads
+none of the replay, and a page that reconnects reads only the narration it
+missed, oldest first, at most the 5 newest blocks from the last 10 minutes. A
+phone that slept reopens the stream when it becomes visible again, on a
+back/forward-cache restore and when the network comes back. Effect-expired
+cards are logged, so they survive the rebuild, and two pages ending the same
+countdown make one card. `/stream` stops setting `Transfer-Encoding` itself,
+which the server already sends. GM Help and `scripts/dice_player.py` now read
+the log from the active campaign's folder, where the display writes it
+(`paths.display_log_file`); they read the display folder's copy, which goes
+stale once a campaign is loaded. Ported from neuralinitiative/claude-dnd-skill#94.
+
 **A reaction comes before the result it changes.** Opponents' turns are
 resolved inside the GM's reply, so a player never got a moment to use a
 reaction their system gives them. A reaction a player readies, in any words,
