@@ -158,7 +158,7 @@ Each player message during an active session:
 
 1. Read `<skill-base>/scripts/combat.md`
 2. Collect combatants: name, HP, AC, type (pc/npc), and the system's initiative stat (`dex_mod` for dnd5e, `perception` for pf2e, `dex` for brp, `dex_mod` for cwn — see the table in `scripts/combat.md`)
-3. Run `combat.py init '<JSON>' -c <campaign>` → store STATE_JSON in `state.md → ## Active Combat`, with a `Fallen:` line beneath it. Leave anything already on a previous fight's `Fallen` line out of the JSON.
+3. Run `combat.py init '<JSON>' -c <campaign>` → store STATE_JSON in `state.md → ## Active Combat`, with a `Fallen:` line beneath it. Leave anything already on a previous fight's `Fallen` line out of the JSON, and give anyone already hurt both their current `hp` and their `max_hp`.
 4. If display running: push turn order via `push_stats.py --turn-order`
 5. Enter COMBAT state
 
