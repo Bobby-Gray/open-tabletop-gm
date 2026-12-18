@@ -170,7 +170,8 @@ echo "$AUTORUN"
 ```
 
 - If `AUTORUN` is non-empty: treat it as the player action for the next turn. Process immediately.
-- If `AUTORUN` is empty (timeout after 9 min): silently restart the wait — do not print anything.
+- If the wait you started most recently prints `[autorun] superseded by another GM loop`, don't restart it and don't run `check_input.py` until the other session has stopped; tell the player another GM session has this display.
+- If `AUTORUN` is empty and no such line was printed (timeout after 9 min): silently restart the wait — do not print anything.
 - If the GM sends a message mid-wait: the Bash is interrupted. Before processing the GM's message, run `check_input.py` once. If it returns content, that is queued player input that arrived during the gap — treat it as part of this turn alongside the GM's message. After resolving the turn, restart the wait if `autorun: true` is still in state.md.
 
 Do NOT run the autorun wait during individual combat turns, while a roll is pending a response, or when the GM has explicitly sent a message this turn.

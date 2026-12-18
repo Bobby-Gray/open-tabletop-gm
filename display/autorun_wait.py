@@ -8,6 +8,8 @@ redirect when the OTGM repo lives there; this script does the identical job
 POST) using python I/O only.
 
 Prints the queued player action(s) to stdout, or nothing on timeout (9 min).
+A wait replaced by a newer one (another GM loop on the same display) prints
+`[autorun] superseded by another GM loop` to stderr and exits 3.
 
 Usage (from SKILL.md autorun bash block):
     AUTORUN=$(python3 <skill-base>/display/autorun_wait.py)
@@ -72,7 +74,16 @@ def _print_entries(entries):
 
 # Poll loop — exit when queue appears, session changes, or 9 minutes pass
 content = ""
+superseded = False
 for _ in range(1800):  # 0.3s * 1800 = 9 min
+    # Ownership first: a wait that has been replaced must leave the player's
+    # action to the newer one instead of taking it.
+    try:
+        if open(SESSION_FILE, encoding="utf-8").read().strip() != my_session:
+            superseded = True
+            break
+    except Exception:
+        break
     if os.path.exists(QFILE):
         try:
             raw = open(QFILE, encoding="utf-8").read()
@@ -86,12 +97,14 @@ for _ in range(1800):  # 0.3s * 1800 = 9 min
             except Exception:
                 content = raw
         break
-    try:
-        if open(SESSION_FILE, encoding="utf-8").read().strip() != my_session:
-            break
-    except Exception:
-        break
     time.sleep(0.3)
+
+if superseded:
+    # The session file, the waiting indicator and the queue now belong to the
+    # newer wait: touch none of them. stderr, so a loop that captures stdout
+    # never mistakes the notice for a player action.
+    sys.stderr.write("[autorun] superseded by another GM loop\n")
+    sys.exit(3)
 
 # Clean up our session file if it's still ours
 try:
