@@ -52,6 +52,10 @@ class TableDisciplineTests(unittest.TestCase):
             r"from the character sheet[^\n]*never say a sheet was updated",
             r"not already recorded[^\n]*compaction",
             r"One translation per game term",
+            r"A reaction comes before the result it changes",
+            r"`Readied:` line under `## Active Combat`[^\n]*whole fight",
+            r"Before you narrate a hit or effect it would change, apply it",
+            r"With `roll_mode: players`[^\n]*offered it once",
         ]:
             with self.subTest(pattern=pattern):
                 self.assertRegex(self.block, pattern)

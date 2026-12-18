@@ -130,6 +130,21 @@ Advance time: `calendar.py rest long` — it also counts the eight hours down on
 
 ---
 
+## Reactions
+
+Each character has one reaction per round. A reaction a player readies sits on the `Readied:` line under `## Active Combat` and is applied before the hit or spell it changes (SKILL.md, *A reaction comes before the result it changes*). Spell save DC is 8 + proficiency bonus + spellcasting modifier.
+
+| Reaction | Trigger | Effect |
+|---|---|---|
+| Shield (1st-level slot) | Hit by an attack | AC +5 until the start of their next turn: a total from AC to AC+4 that isn't a natural 20 misses, and so does every later attack this round under the raised AC |
+| Counterspell (3rd-level slot or higher) | A creature within 60 ft casts a spell | 2014: a spell of the slot's level or lower fails; a higher one fails only on the caster's check, d20 + spellcasting modifier vs DC 10 + the spell's level. 2024: the caster makes a CON save against the spell save DC; on a fail the spell does nothing and the caster keeps its slot |
+| Hellish Rebuke (1st-level slot) | Damaged by a creature it can see | That creature makes a DEX save against the spell save DC: 2d10 fire, +1d10 per slot level above 1st, half on a save |
+| Uncanny Dodge (Rogue) | Hit by an attacker it can see | The attack's damage is halved |
+| Deflect Missiles (2014, Monk) / Deflect Attacks (2024) | Hit by a ranged weapon attack (2014) / an attack (2024) | Damage reduced by 1d10 + DEX modifier + Monk level |
+| Feather Fall (1st-level slot) / Slow Fall (Monk) | Falling | Feather Fall: up to five falling creatures drop 60 ft a round and take no falling damage. Slow Fall: 5 × Monk level less falling damage |
+
+---
+
 ## Death Saves
 
 At 0 HP a PC is unconscious and must roll death saves at the start of each turn (`d20`, no modifiers):

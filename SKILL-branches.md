@@ -165,7 +165,7 @@ Each player message during an active session:
 ## COMBAT — Turn
 
 Each turn in combat:
-1. Run `combat.py attack ... -c <campaign>` or `dice.py ... --vs attack|save|check -c <campaign>` as needed (scripts/combat.md already in context)
+1. Run `combat.py attack ... -c <campaign>` or `dice.py ... --vs attack|save|check -c <campaign>` as needed (scripts/combat.md already in context). Before an opponent's hit or effect lands, check the `Readied:` line in `## Active Combat` and apply any reaction it would change.
 2. Run `tracker.py effect tick` for the active combatant
 3. Write every HP change to the character sheet (PCs) or the `## Active Combat` block (opponents) this turn. A creature taken out goes on the `Fallen:` line.
 4. If display running: update HP, conditions, turn pointer via `push_stats.py`
