@@ -159,6 +159,8 @@ At the start of each turn, run `check_input.py` before processing the player's m
 
 A line wrapped in double brackets — e.g. `[[Narration length for this turn: aim for ~250 words…]]` — is **not** a player action; it is a directive from the display's Narration slider. Treat it as a hard length budget for **this turn's** narration: write to roughly that word count, trimming description and pacing to fit, and never pad to reach it. The remaining `[Char]: …` lines are the actual player actions. (If the only thing returned is the `[[…]]` directive with no action lines, treat it as no player input.)
 
+A line `[<Char>] (roll): <text>` is a roll that player made on their own device without a `--dice-request`, e.g. `[Aldric] (roll): Aldric rolls 1d20+3: [14] +3 = 17 — Perception`. It arrives with the queued moves and, under autorun, wakes the wait like a move. If it answers something in play (the action it came with, a check the player announced, a roll you asked for out loud), resolve it as that roll; if not, ask what it was for before you use it. A roll you asked for with `send.py --dice-request` for named characters is never queued: it reaches you through that request's `--wait`. One for a `--character any` request, which `--wait` can't track, comes as a `(roll)` line: resolve it as the roll you asked for.
+
 **Autorun mode** (`autorun: true` in `state.md → ## Session Flags`):
 
 When autorun is active, Claude drives the turn loop — no GM Enter required. After completing each response, run this blocking wait as the very last Bash call:
