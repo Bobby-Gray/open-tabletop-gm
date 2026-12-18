@@ -10,7 +10,12 @@ This project is the LLM-agnostic, system-flexible fork of [claude-dnd-skill](htt
 
 ---
 
-## [Unreleased]
+## [0.21.0] — 2026-12-18 — A Feed That Survives a Reconnect, and Reactions Before the Result
+
+Three changes ported from claude-dnd-skill, each with its own tests. A table will
+notice two of them: the phone's feed no longer doubles after a reconnect, and a
+reaction a player readies is applied before the result it would change. The third
+quotes the GM's own repeated lines back to it at the start of a turn.
 
 **A reconnect no longer duplicates the feed, and a sleeping phone catches up.**
 Every connection to `/stream` starts with a replay of recent history, and the
